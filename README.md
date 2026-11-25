@@ -15,6 +15,7 @@ Construir y mantener la infraestructura y los procesos que permiten que los dato
 - [Google Cloud con Eduardo](https://www.youtube.com/@EduardoMartinezAgrelo)
 - [Certificacion Fabric D700](https://www.youtube.com/watch?v=yAirOJ4zU_I&list=PLmsFUfdnGr3wpDSncrjizz-TYEvVjV1_r)
 - [Aprende Fabric](https://www.youtube.com/watch?v=OzyoGcWo1-I&list=PLba-ZvOQ-JvMMZkXt1jeoXVtCNEHrMpGc)
+- [Air Flow](https://www.youtube.com/watch?v=qr8AcoEVjU4&list=PL2dyf69U7p0ImNJFSxwD9XKetRLZEZUb6)
 
 ### Ingles
 
