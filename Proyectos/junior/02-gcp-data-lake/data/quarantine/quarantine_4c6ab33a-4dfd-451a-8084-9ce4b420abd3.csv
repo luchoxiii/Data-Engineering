@@ -1,0 +1,5 @@
+order_id,order_date,customer_id,product_id,product_name,category,channel,quantity,unit_price,currency,source_format,source_file,rejection_reason
+ORD-2025-0006,fecha-mala,CUST-006,SKU-101,Auriculares Studio Pro,electronics,web,1,129.99,USD,csv,orders_2025_01.csv,invalid_order_date
+ORD-2025-0007,2025-01-23,,SKU-305,Zapatillas Running Pro,sports,store,1,95.50,USD,csv,orders_2025_01.csv,missing_customer_id
+ORD-2025-0008,2025-01-27,CUST-008,SKU-308,Bicicleta Fija Magnetica,sports,web,-1,450.00,USD,csv,orders_2025_01.csv,invalid_quantity
+ORD-2025-0013,2025-02-19,CUST-013,SKU-204,Cafetera Expreso Compact,home,web,1,0.0,USD,json,orders_2025_02.json,invalid_unit_price

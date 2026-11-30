@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gcp-data-lake"
+version = "1.0.0"
+description = "Data Lake básico en GCP (Cloud Storage raw/processed, PyArrow Parquet y BigQuery)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyarrow>=16.0.0",
+    "pandas>=2.2.0",
+    "python-dotenv>=1.0.1",
+    "google-cloud-storage>=2.16.0",
+    "google-cloud-bigquery>=3.20.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+gcp-datalake = "gcp_data_lake.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "gcp: pruebas de integración contra servicios reales de Google Cloud Platform",
+]

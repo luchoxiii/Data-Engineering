@@ -1,0 +1,2 @@
+[console_scripts]
+gcp-datalake = gcp_data_lake.pipeline:main
