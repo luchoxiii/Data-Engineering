@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+GCP_PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+GCS_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
+BQ_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+ALLOWED_COMPRESSIONS: frozenset[str] = frozenset({"snappy", "gzip", "zstd", "none"})
 
 
 @dataclass(frozen=True)
@@ -19,6 +25,19 @@ class GCPConfig:
     bq_dataset: str
     bq_table: str
     bq_external_table: str
+
+    def __post_init__(self) -> None:
+        if not GCP_PROJECT_ID_RE.match(self.project_id):
+            raise ValueError(f"GCP_PROJECT_ID inválido: '{self.project_id}'")
+        if not GCS_BUCKET_RE.match(self.bucket_name) or ".." in self.bucket_name:
+            raise ValueError(f"GCS_BUCKET_NAME inválido: '{self.bucket_name}'")
+        for field_name, val in (
+            ("BQ_DATASET", self.bq_dataset),
+            ("BQ_TABLE", self.bq_table),
+            ("BQ_EXTERNAL_TABLE", self.bq_external_table),
+        ):
+            if not BQ_IDENTIFIER_RE.match(val):
+                raise ValueError(f"{field_name} inválido: '{val}'")
 
 
 @dataclass(frozen=True)
@@ -32,6 +51,20 @@ class DataLakeConfig:
     processed_prefix: str = "processed"
     parquet_compression: str = "snappy"
     log_level: str = "INFO"
+    max_input_file_mb: int = 100
+
+    def __post_init__(self) -> None:
+        if self.storage_mode not in {"local", "gcs"}:
+            raise ValueError(
+                f"STORAGE_MODE inválido: '{self.storage_mode}'. Use 'local' o 'gcs'."
+            )
+        if self.parquet_compression not in ALLOWED_COMPRESSIONS:
+            raise ValueError(
+                f"PARQUET_COMPRESSION inválido: '{self.parquet_compression}'. "
+                f"Permitidos: {sorted(ALLOWED_COMPRESSIONS)}"
+            )
+        if self.max_input_file_mb <= 0:
+            raise ValueError("MAX_INPUT_FILE_MB debe ser mayor a 0.")
 
 
 def _resolve_path(raw_value: str, base_dir: Path) -> Path:
@@ -46,16 +79,14 @@ def load_config(env_file: Path | None = None) -> DataLakeConfig:
         load_dotenv(target_env, override=False)
 
     storage_mode = os.getenv("STORAGE_MODE", "local").strip().lower()
-    if storage_mode not in {"local", "gcs"}:
-        raise ValueError(f"STORAGE_MODE inválido: '{storage_mode}'. Use 'local' o 'gcs'.")
 
     gcp = GCPConfig(
-        project_id=os.getenv("GCP_PROJECT_ID", "my-gcp-project-id"),
-        location=os.getenv("GCP_LOCATION", "US"),
-        bucket_name=os.getenv("GCS_BUCKET_NAME", "my-retail-datalake-bucket"),
-        bq_dataset=os.getenv("BQ_DATASET", "retail_datalake"),
-        bq_table=os.getenv("BQ_TABLE", "orders_processed"),
-        bq_external_table=os.getenv("BQ_EXTERNAL_TABLE", "orders_external"),
+        project_id=os.getenv("GCP_PROJECT_ID", "my-gcp-project-id").strip(),
+        location=os.getenv("GCP_LOCATION", "US").strip(),
+        bucket_name=os.getenv("GCS_BUCKET_NAME", "my-retail-datalake-bucket").strip(),
+        bq_dataset=os.getenv("BQ_DATASET", "retail_datalake").strip(),
+        bq_table=os.getenv("BQ_TABLE", "orders_processed").strip(),
+        bq_external_table=os.getenv("BQ_EXTERNAL_TABLE", "orders_external").strip(),
     )
 
     return DataLakeConfig(
@@ -68,4 +99,5 @@ def load_config(env_file: Path | None = None) -> DataLakeConfig:
         processed_prefix=os.getenv("PROCESSED_PREFIX", "processed").strip("/"),
         parquet_compression=os.getenv("PARQUET_COMPRESSION", "snappy").strip().lower(),
         log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        max_input_file_mb=int(os.getenv("MAX_INPUT_FILE_MB", "100")),
     )

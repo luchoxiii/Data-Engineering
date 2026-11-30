@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,11 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "currency",
 )
 
+# Esquema del payload Parquet. Las columnas de partición Hive
+# (`category`, `order_year`, `order_month`) se codifican únicamente en la ruta
+# para cumplir con el requisito de Hive partitioning de BigQuery.
+PARTITION_COLUMNS: tuple[str, ...] = ("category", "order_year", "order_month")
+
 PARQUET_SCHEMA = pa.schema(
     [
         pa.field("order_id", pa.string(), nullable=False),
@@ -37,7 +43,6 @@ PARQUET_SCHEMA = pa.schema(
         pa.field("customer_id", pa.string(), nullable=False),
         pa.field("product_id", pa.string(), nullable=False),
         pa.field("product_name", pa.string(), nullable=False),
-        pa.field("category", pa.string(), nullable=False),
         pa.field("channel", pa.string(), nullable=False),
         pa.field("quantity", pa.int64(), nullable=False),
         pa.field("unit_price", pa.float64(), nullable=False),
@@ -45,11 +50,30 @@ PARQUET_SCHEMA = pa.schema(
         pa.field("currency", pa.string(), nullable=False),
         pa.field("source_format", pa.string(), nullable=False),
         pa.field("source_file", pa.string(), nullable=False),
-        pa.field("order_year", pa.int64(), nullable=False),
-        pa.field("order_month", pa.int64(), nullable=False),
         pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
     ]
 )
+
+# Allowlist estricta para valores de partición Hive (previene Path Injection / CWE-22)
+SAFE_PARTITION_VALUE_RE = re.compile(r"^[a-z0-9_-]{1,50}$")
+FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
+
+
+def sanitize_csv_value(value: object) -> object:
+    """Mitiga CSV Formula Injection (OWASP CWE-1236) al exportar cuarentena."""
+    if pd.isna(value):
+        return value
+    text = str(value)
+    if text and text[0] in FORMULA_PREFIXES:
+        if text[0] == "-":
+            try:
+                float(text)
+                return text
+            except ValueError:
+                pass
+        return f"'{text}"
+    return text
 
 
 @dataclass(frozen=True)
@@ -67,15 +91,26 @@ def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
     suffix = Path(key).suffix.lower()
 
     if suffix == ".csv":
-        df = pd.read_csv(io.BytesIO(raw_bytes), dtype=str, keep_default_na=True)
+        df = pd.read_csv(
+            io.BytesIO(raw_bytes),
+            dtype=str,
+            encoding="utf-8-sig",
+            keep_default_na=True,
+        )
         source_format = "csv"
     elif suffix == ".json":
-        text = raw_bytes.decode("utf-8").strip()
-        if text.startswith("["):
+        text = raw_bytes.decode("utf-8-sig").strip()
+        if not text:
+            records = []
+        elif text.startswith("["):
             records = json.loads(text)
         else:
             records = [json.loads(line) for line in text.splitlines() if line.strip()]
-        df = pd.DataFrame(records).astype(str)
+
+        if not records:
+            empty = pd.DataFrame(columns=[*REQUIRED_COLUMNS, "source_format", "source_file"])
+            return empty
+        df = pd.DataFrame(records, dtype=object)
         source_format = "json"
     else:
         raise ValueError(f"Extensión no soportada en zona raw: {key}")
@@ -93,7 +128,8 @@ def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
 
 def _clean_text(series: pd.Series) -> pd.Series:
     cleaned = series.astype("string").str.strip()
-    return cleaned.replace({"": pd.NA, "nan": pd.NA, "None": pd.NA, "NULL": pd.NA})
+    is_null_sentinel = cleaned.str.lower().isin(NULL_SENTINELS)
+    return cleaned.mask(is_null_sentinel, pd.NA)
 
 
 def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, int]:
@@ -138,6 +174,10 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     for col in text_fields:
         _add_reason(df[col].isna(), f"missing_{col}")
 
+    _add_reason(
+        df["category"].notna() & ~df["category"].str.match(SAFE_PARTITION_VALUE_RE, na=False),
+        "invalid_category_format",
+    )
     _add_reason(parsed_date.isna(), "invalid_order_date")
     _add_reason(
         quantity_num.isna() | (quantity_num <= 0) | (quantity_num % 1 != 0),
@@ -190,11 +230,12 @@ def transform_raw_to_parquet(
     storage.delete_prefix(processed_orders_prefix)
 
     parquet_keys: list[str] = []
+    payload_columns = [field.name for field in PARQUET_SCHEMA]
     if not valid_df.empty:
-        grouped = valid_df.groupby(["category", "order_year", "order_month"], sort=True)
+        grouped = valid_df.groupby(list(PARTITION_COLUMNS), sort=True)
         for (category, year, month), group_df in grouped:
             table = pa.Table.from_pandas(
-                group_df,
+                group_df[payload_columns],
                 schema=PARQUET_SCHEMA,
                 preserve_index=False,
             )
@@ -230,11 +271,14 @@ def transform_raw_to_parquet(
 
 
 def save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
-    """Exporta registros rechazados a CSV local para auditoría."""
+    """Exporta registros rechazados a CSV local sanitizado contra CSV Formula Injection."""
     if quarantine_df.empty:
         return None
     quarantine_dir.mkdir(parents=True, exist_ok=True)
     path = quarantine_dir / f"quarantine_{run_id}.csv"
-    quarantine_df.to_csv(path, index=False)
+    safe_df = quarantine_df.copy()
+    for col in safe_df.columns:
+        safe_df[col] = safe_df[col].map(sanitize_csv_value)
+    safe_df.to_csv(path, index=False)
     logger.warning("Registros en cuarentena (%d): %s", len(quarantine_df), path)
     return path

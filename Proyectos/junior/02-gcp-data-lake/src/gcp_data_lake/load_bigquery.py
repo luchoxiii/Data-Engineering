@@ -53,9 +53,11 @@ def load_parquet_to_bigquery(
     logger.info("Tabla externa BigQuery verificada: %s -> %s", external_table_ref, source_uri)
 
     # 2. Carga idempotente (WRITE_TRUNCATE) hacia tabla nativa particionada y clusterizada
+    # Incluye hive_partitioning para extraer category, order_year y order_month desde la ruta GCS.
     job_config = bigquery.LoadJobConfig(
         source_format=bigquery.SourceFormat.PARQUET,
         write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
+        hive_partitioning=hive_opts,
         time_partitioning=bigquery.TimePartitioning(
             type_=bigquery.TimePartitioningType.DAY,
             field="order_date",

@@ -16,7 +16,8 @@ gcloud services enable storage.googleapis.com bigquery.googleapis.com
 
 gcloud storage buckets create "gs://${BUCKET_NAME}" \
   --location="${LOCATION}" \
-  --uniform-bucket-level-access
+  --uniform-bucket-level-access \
+  --public-access-prevention
 
 bq --location="${LOCATION}" mk --dataset \
   --description "Data Lake basico en GCP" \
@@ -33,8 +34,8 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/bigquery.jobUser"
 
-gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
-  --member="serviceAccount:${SA_EMAIL}" \
-  --role="roles/bigquery.dataEditor"
+# Principio de mínimo privilegio (OWASP A01): dataEditor acotado SOLO al dataset objetivo
+bq query --use_legacy_sql=false \
+  "GRANT \`roles/bigquery.dataEditor\` ON SCHEMA \`${PROJECT_ID}.${DATASET}\` TO 'serviceAccount:${SA_EMAIL}'"
 
 echo "Recursos creados correctamente."

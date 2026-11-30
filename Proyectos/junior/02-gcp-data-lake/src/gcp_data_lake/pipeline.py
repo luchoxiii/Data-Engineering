@@ -12,7 +12,7 @@ from pathlib import Path
 from gcp_data_lake.config import DataLakeConfig, load_config
 from gcp_data_lake.ingest_raw import ingest_to_raw
 from gcp_data_lake.load_bigquery import BigQueryLoadResult, load_parquet_to_bigquery
-from gcp_data_lake.logger import get_logger
+from gcp_data_lake.logger import configure_logging, get_logger
 from gcp_data_lake.storage import build_storage_backend
 from gcp_data_lake.transform_parquet import save_quarantine, transform_raw_to_parquet
 
@@ -38,7 +38,8 @@ def run_pipeline(
     skip_bigquery: bool = False,
 ) -> PipelineSummary:
     """Ejecuta el flujo completo: Source -> Raw -> PyArrow Parquet (Processed) -> BigQuery."""
-    logger = get_logger("gcp_data_lake.pipeline", level=config.log_level)
+    configure_logging(config.log_level)
+    logger = get_logger("gcp_data_lake.pipeline")
     run_id = str(uuid.uuid4())
     source = source_path or config.source_data_dir
 
@@ -56,6 +57,7 @@ def run_pipeline(
         storage=storage,
         raw_prefix=config.raw_prefix,
         ingestion_date=ingestion_date,
+        max_file_size_mb=config.max_input_file_mb,
     )
 
     transform_result = transform_raw_to_parquet(

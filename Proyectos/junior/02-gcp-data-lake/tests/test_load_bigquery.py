@@ -36,5 +36,8 @@ def test_load_parquet_to_bigquery_creates_external_and_native_tables() -> None:
     mock_client.create_table.assert_called_once()
     mock_client.load_table_from_uri.assert_called_once()
     load_uri_arg = mock_client.load_table_from_uri.call_args.args[0]
+    load_job_config = mock_client.load_table_from_uri.call_args.kwargs["job_config"]
     assert load_uri_arg == "gs://demo-bucket/processed/orders/*.parquet"
+    assert load_job_config.hive_partitioning is not None
+    assert load_job_config.hive_partitioning.source_uri_prefix == "gs://demo-bucket/processed/orders"
     mock_job.result.assert_called_once()

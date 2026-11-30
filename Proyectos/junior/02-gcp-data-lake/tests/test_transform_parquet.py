@@ -10,7 +10,11 @@ import pyarrow.parquet as pq
 
 from gcp_data_lake.ingest_raw import ingest_to_raw
 from gcp_data_lake.storage import LocalStorageBackend
-from gcp_data_lake.transform_parquet import PARQUET_SCHEMA, transform_raw_to_parquet
+from gcp_data_lake.transform_parquet import (
+    PARQUET_SCHEMA,
+    PARTITION_COLUMNS,
+    transform_raw_to_parquet,
+)
 
 
 def test_transform_raw_csv_and_json_to_partitioned_parquet(
@@ -39,6 +43,8 @@ def test_transform_raw_csv_and_json_to_partitioned_parquet(
 
         table = pq.read_table(io.BytesIO(storage.download_bytes(key)))
         assert table.schema.equals(PARQUET_SCHEMA)
+        for part_col in PARTITION_COLUMNS:
+            assert part_col not in table.schema.names
         total_rows_in_parquet += table.num_rows
 
     assert total_rows_in_parquet == 9
@@ -53,3 +59,25 @@ def test_transform_raw_csv_and_json_to_partitioned_parquet(
     assert "missing_customer_id" in reasons["ORD-2025-0007"]
     assert "invalid_quantity" in reasons["ORD-2025-0008"]
     assert "invalid_unit_price" in reasons["ORD-2025-0013"]
+
+
+def test_transform_handles_empty_json_and_null_sentinels(tmp_path: Path) -> None:
+    storage = LocalStorageBackend(tmp_path / "lake")
+    storage.upload_bytes("raw/orders/ingestion_date=2025-03-01/empty.json", b"[]")
+    storage.upload_bytes(
+        "raw/orders/ingestion_date=2025-03-01/bad.json",
+        (
+            b'[{"order_id":"ORD-9","order_date":"2025-03-01","customer_id":null,'
+            b'"product_id":"SKU-1","product_name":"n/a","category":"home",'
+            b'"channel":"web","quantity":1,"unit_price":10.0,"currency":"USD"}]'
+        ),
+    )
+
+    result = transform_raw_to_parquet(storage)
+    assert result.rows_read == 1
+    assert result.rows_valid == 0
+    assert result.rows_quarantined == 1
+    assert result.parquet_keys == []
+    reason = result.quarantine_df.iloc[0]["rejection_reason"]
+    assert "missing_customer_id" in reason
+    assert "missing_product_name" in reason

@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from gcp_data_lake.config import DataLakeConfig
 from gcp_data_lake.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def validate_object_key(key: str) -> str:
+    """Valida que una clave de objeto no contenga Path Traversal (OWASP A01 / CWE-22)."""
+    if not key or "\x00" in key or "\\" in key:
+        raise ValueError(f"Clave de objeto inválida o insegura: '{key}'")
+
+    normalized = key.lstrip("/")
+    if not normalized:
+        raise ValueError("La clave de objeto no puede estar vacía.")
+
+    parts = PurePosixPath(normalized).parts
+    if any(part in ("..", ".", "") or ":" in part for part in parts):
+        raise ValueError(f"Path traversal detectado en clave de objeto: '{key}'")
+
+    return "/".join(parts)
 
 
 class StorageBackend(Protocol):
@@ -39,8 +55,11 @@ class LocalStorageBackend:
         self.root_dir.mkdir(parents=True, exist_ok=True)
 
     def _to_path(self, key: str) -> Path:
-        normalized = key.lstrip("/")
-        return self.root_dir / Path(*normalized.split("/"))
+        safe_key = validate_object_key(key)
+        candidate = (self.root_dir / Path(*safe_key.split("/"))).resolve()
+        if not candidate.is_relative_to(self.root_dir) or candidate == self.root_dir:
+            raise ValueError(f"Ruta fuera del directorio del Data Lake: '{key}'")
+        return candidate
 
     def upload_bytes(self, key: str, data: bytes, content_type: str | None = None) -> str:
         dest = self._to_path(key)
@@ -90,30 +109,30 @@ class GCSStorageBackend:
         self.bucket = client.bucket(bucket_name)
 
     def upload_bytes(self, key: str, data: bytes, content_type: str | None = None) -> str:
-        normalized = key.lstrip("/")
-        blob = self.bucket.blob(normalized)
+        safe_key = validate_object_key(key)
+        blob = self.bucket.blob(safe_key)
         blob.upload_from_string(data, content_type=content_type)
-        return f"gs://{self.bucket_name}/{normalized}"
+        return f"gs://{self.bucket_name}/{safe_key}"
 
     def upload_file(self, key: str, local_path: Path) -> str:
-        normalized = key.lstrip("/")
-        blob = self.bucket.blob(normalized)
+        safe_key = validate_object_key(key)
+        blob = self.bucket.blob(safe_key)
         blob.upload_from_filename(str(local_path))
-        return f"gs://{self.bucket_name}/{normalized}"
+        return f"gs://{self.bucket_name}/{safe_key}"
 
     def download_bytes(self, key: str) -> bytes:
-        normalized = key.lstrip("/")
-        blob = self.bucket.blob(normalized)
+        safe_key = validate_object_key(key)
+        blob = self.bucket.blob(safe_key)
         return blob.download_as_bytes()
 
     def list_keys(self, prefix: str) -> list[str]:
-        normalized = prefix.lstrip("/")
-        blobs = self.client.list_blobs(self.bucket_name, prefix=normalized)
+        safe_prefix = validate_object_key(prefix)
+        blobs = self.client.list_blobs(self.bucket_name, prefix=safe_prefix)
         return sorted(blob.name for blob in blobs if not blob.name.endswith("/"))
 
     def delete_prefix(self, prefix: str) -> int:
-        normalized = prefix.lstrip("/")
-        blobs = list(self.client.list_blobs(self.bucket_name, prefix=normalized))
+        safe_prefix = validate_object_key(prefix)
+        blobs = list(self.client.list_blobs(self.bucket_name, prefix=safe_prefix))
         for blob in blobs:
             blob.delete()
         return len(blobs)

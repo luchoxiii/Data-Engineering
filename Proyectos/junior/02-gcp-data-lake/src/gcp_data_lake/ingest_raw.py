@@ -41,13 +41,19 @@ def ingest_to_raw(
     storage: StorageBackend,
     raw_prefix: str = "raw",
     ingestion_date: date | None = None,
+    max_file_size_mb: int = 100,
 ) -> list[str]:
     """Sube archivos CSV/JSON sin modificar a `raw/orders/ingestion_date=YYYY-MM-DD/`."""
     files = discover_source_files(source_path)
     dt = ingestion_date or date.today()
+    max_bytes = max_file_size_mb * 1024 * 1024
     uploaded_keys: list[str] = []
 
     for local_file in files:
+        if local_file.stat().st_size > max_bytes:
+            raise IngestError(
+                f"El archivo '{local_file.name}' excede el límite permitido de {max_file_size_mb} MB."
+            )
         key = f"{raw_prefix.strip('/')}/orders/ingestion_date={dt.isoformat()}/{local_file.name}"
         uri = storage.upload_file(key, local_file)
         uploaded_keys.append(key)

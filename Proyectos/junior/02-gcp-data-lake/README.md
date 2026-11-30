@@ -39,26 +39,28 @@ gs://<GCS_BUCKET_NAME>/
             └── order_year=2025/order_month=02/part-00000.parquet
 ```
 
-### Esquema Parquet (`PARQUET_SCHEMA`)
+### Esquema Parquet (`PARQUET_SCHEMA`) y particiones Hive
 
-| Columna | Tipo PyArrow | Tipo BigQuery | Descripción |
-| :--- | :--- | :--- | :--- |
-| `order_id` | `string` | `STRING` | Identificador único del pedido (deduplicado) |
-| `order_date` | `date32` | `DATE` | Fecha del pedido (clave de partición en BigQuery) |
-| `customer_id` | `string` | `STRING` | Identificador del cliente (mayúsculas) |
-| `product_id` | `string` | `STRING` | SKU del producto |
-| `product_name` | `string` | `STRING` | Nombre del producto |
-| `category` | `string` | `STRING` | Categoría normalizada en minúsculas (partición Hive + cluster) |
-| `channel` | `string` | `STRING` | Canal de venta (`web`, `mobile`, `store`; cluster) |
-| `quantity` | `int64` | `INT64` | Unidades vendidas (`> 0`) |
-| `unit_price` | `float64` | `FLOAT64` | Precio unitario (`> 0`) |
-| `total_amount` | `float64` | `FLOAT64` | `round(quantity * unit_price, 2)` |
-| `currency` | `string` | `STRING` | Moneda ISO (`USD`) |
-| `source_format` | `string` | `STRING` | Formato de origen (`csv` o `json`) |
-| `source_file` | `string` | `STRING` | Nombre del archivo original en `raw/` |
-| `order_year` | `int64` | `INT64` | Año del pedido (partición Hive) |
-| `order_month` | `int64` | `INT64` | Mes del pedido (partición Hive) |
-| `processed_at` | `timestamp[us, tz=UTC]` | `TIMESTAMP` | Timestamp UTC de procesamiento |
+Las columnas `category`, `order_year` y `order_month` se codifican únicamente en la ruta Hive (`category=.../order_year=.../order_month=.../`) y no se duplican dentro del archivo Parquet, cumpliendo con el requisito de Hive partitioning de BigQuery.
+
+| Columna | Ubicación | Tipo PyArrow | Tipo BigQuery | Descripción |
+| :--- | :--- | :--- | :--- | :--- |
+| `order_id` | Parquet | `string` | `STRING` | Identificador único del pedido (deduplicado) |
+| `order_date` | Parquet | `date32` | `DATE` | Fecha del pedido (clave de partición en BigQuery) |
+| `customer_id` | Parquet | `string` | `STRING` | Identificador del cliente (mayúsculas) |
+| `product_id` | Parquet | `string` | `STRING` | SKU del producto |
+| `product_name` | Parquet | `string` | `STRING` | Nombre del producto |
+| `channel` | Parquet | `string` | `STRING` | Canal de venta (`web`, `mobile`, `store`; cluster) |
+| `quantity` | Parquet | `int64` | `INT64` | Unidades vendidas (`> 0`) |
+| `unit_price` | Parquet | `float64` | `FLOAT64` | Precio unitario (`> 0`) |
+| `total_amount` | Parquet | `float64` | `FLOAT64` | `round(quantity * unit_price, 2)` |
+| `currency` | Parquet | `string` | `STRING` | Moneda ISO (`USD`) |
+| `source_format` | Parquet | `string` | `STRING` | Formato de origen (`csv` o `json`) |
+| `source_file` | Parquet | `string` | `STRING` | Nombre del archivo original en `raw/` |
+| `processed_at` | Parquet | `timestamp[us, tz=UTC]` | `TIMESTAMP` | Timestamp UTC de procesamiento |
+| `category` | Partición Hive | `string` (ruta) | `STRING` | Categoría normalizada en minúsculas (cluster) |
+| `order_year` | Partición Hive | `int64` (ruta) | `INT64` | Año del pedido |
+| `order_month` | Partición Hive | `int64` (ruta) | `INT64` | Mes del pedido |
 
 ## Instalación
 
