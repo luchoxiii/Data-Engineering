@@ -17,7 +17,7 @@ from retail_etl.load import (
     record_etl_run,
     upsert_sales,
 )
-from retail_etl.logger import get_logger
+from retail_etl.logger import configure_logging, get_logger
 from retail_etl.transform import save_quarantine, transform_sales
 
 
@@ -28,7 +28,8 @@ def run_pipeline(
     skip_schema_init: bool = False,
 ) -> RunMetrics:
     """Ejecuta el flujo completo Extract -> Transform -> Quarantine -> Load."""
-    logger = get_logger("retail_etl.pipeline", level=config.log_level)
+    configure_logging(config.log_level)
+    logger = get_logger("retail_etl.pipeline")
     run_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc)
     metrics = RunMetrics(run_id=run_id, started_at=started_at)
@@ -38,7 +39,7 @@ def run_pipeline(
 
     conn = None
     try:
-        raw_df, files = extract_csv_files(source)
+        raw_df, files = extract_csv_files(source, max_file_size_mb=config.max_input_file_mb)
         metrics.files_processed = len(files)
         metrics.rows_read = len(raw_df)
 
@@ -93,6 +94,7 @@ def run_pipeline(
         logger.exception("Ejecución fallida | run_id=%s | error=%s", run_id, exc)
         if conn is not None:
             try:
+                conn.rollback()
                 record_etl_run(conn, metrics)
             except Exception:
                 logger.exception("No se pudo persistir el estado FAILED en retail.etl_runs.")

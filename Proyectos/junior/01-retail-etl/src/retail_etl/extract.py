@@ -61,23 +61,44 @@ def discover_csv_files(source: Path | Iterable[Path]) -> list[Path]:
     return sorted(files)
 
 
-def extract_csv_files(source: Path | Iterable[Path]) -> tuple[pd.DataFrame, list[Path]]:
+def extract_csv_files(
+    source: Path | Iterable[Path],
+    max_file_size_mb: int = 100,
+) -> tuple[pd.DataFrame, list[Path]]:
     """Lee uno o varios archivos CSV, normaliza encabezados y valida columnas obligatorias.
 
     Todos los campos se leen inicialmente como string para delegar la validación
     estricta de tipos y la cuarentena al módulo de transformación.
     """
     files = discover_csv_files(source)
+    max_bytes = max_file_size_mb * 1024 * 1024
     frames: list[pd.DataFrame] = []
 
     for csv_path in files:
+        file_size = csv_path.stat().st_size
+        if file_size > max_bytes:
+            raise ExtractionError(
+                f"El archivo '{csv_path.name}' excede el límite permitido de {max_file_size_mb} MB."
+            )
         logger.info("Extrayendo archivo CSV: %s", csv_path.name)
         try:
-            df = pd.read_csv(csv_path, dtype=str, keep_default_na=True)
+            df = pd.read_csv(
+                csv_path,
+                dtype=str,
+                encoding="utf-8-sig",
+                keep_default_na=True,
+            )
         except Exception as exc:
             raise ExtractionError(f"Error leyendo '{csv_path}': {exc}") from exc
 
-        df.columns = [normalize_column_name(col) for col in df.columns]
+        normalized_cols = [normalize_column_name(col) for col in df.columns]
+        seen: set[str] = set()
+        duplicates = sorted({c for c in normalized_cols if c in seen or seen.add(c)})
+        if duplicates:
+            raise ExtractionError(
+                f"El archivo '{csv_path.name}' contiene columnas duplicadas tras normalizar: {duplicates}"
+            )
+        df.columns = normalized_cols
 
         missing_cols = [col for col in REQUIRED_COLUMNS if col not in df.columns]
         if missing_cols:

@@ -53,9 +53,42 @@ class TransformResult:
     duplicates_removed: int
 
 
+MAX_FIELD_LENGTHS: dict[str, int] = {
+    "transaction_id": 50,
+    "store_id": 30,
+    "customer_id": 50,
+    "product_id": 50,
+    "product_name": 150,
+    "category": 80,
+    "payment_method": 40,
+}
+
+FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
+
+
+def sanitize_csv_value(value: object) -> object:
+    """Mitiga CSV Formula Injection (OWASP CWE-1236) al exportar cuarentena."""
+    if pd.isna(value):
+        return value
+    text = str(value)
+    if text and text[0] in FORMULA_PREFIXES:
+        # Evita alterar números negativos legítimos como "-2" o "-10.5"
+        if text[0] == "-":
+            try:
+                float(text)
+                return text
+            except ValueError:
+                pass
+        return f"'{text}"
+    return text
+
+
 def _clean_text_series(series: pd.Series) -> pd.Series:
     cleaned = series.astype("string").str.strip()
-    return cleaned.replace({"": pd.NA, "nan": pd.NA, "None": pd.NA, "NULL": pd.NA})
+    is_null_sentinel = cleaned.str.lower().isin(NULL_SENTINELS)
+    return cleaned.mask(is_null_sentinel, pd.NA)
 
 
 def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
@@ -114,6 +147,8 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
 
     for col in REQUIRED_STRING_FIELDS:
         _add_reason(df[col].isna(), f"missing_{col}")
+        max_len = MAX_FIELD_LENGTHS[col]
+        _add_reason(df[col].str.len().fillna(0) > max_len, f"too_long_{col}")
 
     _add_reason(parsed_date.isna(), "invalid_sale_date")
     _add_reason(
@@ -180,7 +215,10 @@ def save_quarantine(
 
     quarantine_dir.mkdir(parents=True, exist_ok=True)
     output_path = quarantine_dir / f"quarantine_{run_id}.csv"
-    quarantine_df.to_csv(output_path, index=False)
+    safe_df = quarantine_df.copy()
+    for col in safe_df.columns:
+        safe_df[col] = safe_df[col].map(sanitize_csv_value)
+    safe_df.to_csv(output_path, index=False)
     logger.warning(
         "Se enviaron %d registros inválidos a cuarentena: %s",
         len(quarantine_df),

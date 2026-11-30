@@ -123,9 +123,9 @@ flowchart LR
 ### Opcional: ejecutar el ETL en contenedor (`Containerfile`)
 
 ```powershell
-# Con Podman
+# Con Podman (Linux: --network host; Windows/macOS Podman Machine: host.containers.internal)
 podman build -t retail-etl:latest -f Containerfile .
-podman run --rm --env-file .env --network host retail-etl:latest
+podman run --rm --env-file .env -e POSTGRES_HOST=host.containers.internal retail-etl:latest
 
 # Con Docker
 docker build -t retail-etl:latest -f Containerfile .

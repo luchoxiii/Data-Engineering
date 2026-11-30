@@ -13,6 +13,7 @@ from retail_etl.load import (
     LoadError,
     UPSERT_SALES_SQL,
     connect_with_retries,
+    ensure_schema,
     upsert_sales,
 )
 
@@ -98,3 +99,18 @@ def test_connect_with_retries_raises_after_exhausting_attempts() -> None:
         with pytest.raises(LoadError, match="tras 2 intentos"):
             connect_with_retries(db_cfg)
         assert mock_connect.call_count == 2
+
+
+def test_ensure_schema_rolls_back_on_sql_error(tmp_path) -> None:
+    bad_sql = tmp_path / "bad.sql"
+    bad_sql.write_text("INVALID SQL;", encoding="utf-8")
+
+    mock_cursor = MagicMock()
+    mock_cursor.execute.side_effect = RuntimeError("syntax error")
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+
+    with pytest.raises(LoadError, match="Error aplicando esquema"):
+        ensure_schema(mock_conn, bad_sql)
+
+    mock_conn.rollback.assert_called_once()

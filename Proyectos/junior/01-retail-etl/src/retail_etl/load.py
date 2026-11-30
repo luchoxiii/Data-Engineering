@@ -103,39 +103,52 @@ class LoadError(Exception):
 
 def connect_with_retries(db_config: DatabaseConfig) -> psycopg.Connection:
     """Abre una conexión a PostgreSQL con reintentos ante fallos transitorios."""
+    if not db_config.password:
+        raise LoadError(
+            "POSTGRES_PASSWORD no está configurado. Definilo en `.env` o variables de entorno."
+        )
+
     last_error: Exception | None = None
     for attempt in range(1, db_config.max_retries + 1):
         try:
             conn = psycopg.connect(db_config.dsn)
             logger.info(
-                "Conexión a PostgreSQL establecida (%s:%s/%s).",
+                "Conexión a PostgreSQL establecida (%s:%s/%s, sslmode=%s).",
                 db_config.host,
                 db_config.port,
                 db_config.dbname,
+                db_config.sslmode,
             )
             return conn
         except Exception as exc:
             last_error = exc
             logger.warning(
-                "Intento %d/%d fallido al conectar con PostgreSQL: %s",
+                "Intento %d/%d fallido al conectar con PostgreSQL (%s:%s/%s): %s",
                 attempt,
                 db_config.max_retries,
-                exc,
+                db_config.host,
+                db_config.port,
+                db_config.dbname,
+                type(exc).__name__,
             )
             if attempt < db_config.max_retries:
                 time.sleep(db_config.retry_delay_seconds)
 
     raise LoadError(
-        f"No se pudo conectar a PostgreSQL tras {db_config.max_retries} intentos: {last_error}"
+        f"No se pudo conectar a PostgreSQL tras {db_config.max_retries} intentos ({type(last_error).__name__})."
     ) from last_error
 
 
 def ensure_schema(conn: psycopg.Connection, schema_sql_path: Path) -> None:
     """Ejecuta el DDL de inicialización de forma idempotente."""
     ddl = schema_sql_path.read_text(encoding="utf-8")
-    with conn.cursor() as cur:
-        cur.execute(ddl)
-    conn.commit()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(ddl)
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        raise LoadError(f"Error aplicando esquema '{schema_sql_path.name}': {exc}") from exc
     logger.info("Esquema verificado/aplicado desde: %s", schema_sql_path.name)
 
 

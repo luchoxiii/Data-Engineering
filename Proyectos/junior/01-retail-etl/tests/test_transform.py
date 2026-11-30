@@ -60,3 +60,30 @@ def test_save_quarantine_writes_csv(tmp_path: Path, sample_raw_df: pd.DataFrame)
     saved = pd.read_csv(output_file)
     assert len(saved) == 3
     assert "rejection_reason" in saved.columns
+
+
+def test_transform_rejects_case_insensitive_null_sentinels() -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "transaction_id": "TX-100",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "null",
+                "product_id": "PROD-01",
+                "product_name": "N/A",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "50.0",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            }
+        ]
+    )
+    result = transform_sales(df)
+    assert result.valid_df.empty
+    assert len(result.quarantine_df) == 1
+    reason = result.quarantine_df.iloc[0]["rejection_reason"]
+    assert "missing_customer_id" in reason
+    assert "missing_product_name" in reason
