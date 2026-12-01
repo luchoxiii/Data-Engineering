@@ -188,7 +188,7 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     invalid_mask = reasons != ""
     quarantine_df = raw_df.loc[invalid_mask].copy()
     quarantine_df["rejection_reason"] = reasons.loc[invalid_mask].values
-    quarantine_df = quarantine_df.reset_index(drop=True)
+    quarantine_df = quarantine_df.drop_duplicates().reset_index(drop=True)
 
     valid_df = df.loc[~invalid_mask].copy()
     valid_df["order_date"] = parsed_date.loc[~invalid_mask].dt.date
