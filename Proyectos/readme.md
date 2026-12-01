@@ -1,8 +1,8 @@
-# Portafolio de Data Engineering --- 20 proyectos
+# Portafolio de Data Engineering --- 28 proyectos
 
 ![Data
 Engineering](https://img.shields.io/badge/Área-Data%20Engineering-1565C0)
-![Proyectos](https://img.shields.io/badge/Proyectos-20-2E7D32)
+![Proyectos](https://img.shields.io/badge/Proyectos-28-2E7D32)
 ![Python](https://img.shields.io/badge/Python-3.x-3776AB?logo=python&logoColor=white)
 ![SQL](https://img.shields.io/badge/SQL-Avanzado-4479A1?logo=postgresql&logoColor=white)
 ![Cloud](https://img.shields.io/badge/Cloud-AWS%20%7C%20Azure%20%7C%20GCP-orange)
@@ -64,6 +64,16 @@ despliegue en entornos cloud y multi-cloud.
         Learning](#19-feature-engineering-para-machine-learning)
     -   [20. Capstone: plataforma de datos
         empresarial](#20-capstone-plataforma-de-datos-empresarial)
+-   [Proyectos adicionales: Snowflake, grafos, GraphRAG y
+    sectores](#proyectos-adicionales-snowflake-grafos-graphrag-y-sectores)
+    -   [21. Grafo de compras en Neo4j](#21-grafo-de-compras-en-neo4j)
+    -   [22. GraphRAG con Neo4j](#22-graphrag-con-neo4j)
+    -   [23. ELT en Snowflake](#23-elt-en-snowflake)
+    -   [24. Riesgo de mercado y backtesting](#24-riesgo-de-mercado-y-backtesting)
+    -   [25. NLP: clasificación de tickets](#25-nlp-clasificación-de-tickets)
+    -   [26. Pipeline geoespacial](#26-pipeline-geoespacial)
+    -   [27. Oil & Gas: curvas de declinación](#27-oil--gas-curvas-de-declinación)
+    -   [28. Minería: modelo de leyes](#28-minería-modelo-de-leyes)
 -   [Estándares de arquitectura](#estándares-de-arquitectura)
 -   [Calidad, seguridad y
     observabilidad](#calidad-seguridad-y-observabilidad)
@@ -100,11 +110,14 @@ despliegue en entornos cloud y multi-cloud.
   Cloud                               AWS, Microsoft Azure, Google Cloud
                                       Platform (GCP)
 
-  Data Warehouse                      BigQuery, Amazon Redshift, Azure
-                                      SQL, PostgreSQL
+  Data Warehouse                      BigQuery, Snowflake, Amazon
+                                      Redshift, Azure SQL, PostgreSQL
 
   Lakehouse                           Databricks, Delta Lake, Apache
                                       Iceberg
+
+  Grafos y GraphRAG                   Neo4j, Cypher, Graph Data
+                                      Science, índices vectoriales, LLM
 
   Almacenamiento                      Amazon S3, Azure Data Lake Storage
                                       Gen2, Google Cloud Storage
@@ -152,13 +165,22 @@ data-engineering-portfolio/
 │   │   ├── 07-bigquery-warehouse/
 │   │   ├── 08-spark-processing/
 │   │   ├── 09-kafka-gcp-streaming/
-│   │   └── 10-dataops-orchestration/
+│   │   ├── 10-dataops-orchestration/
+│   │   └── 23-snowflake-elt/
 │   ├── senior/
 │   │   ├── 11-multi-cloud-lakehouse/
 │   │   ├── 12-fintech-streaming/
 │   │   ├── 13-data-governance-quality/
 │   │   ├── 14-devsecops-iac/
 │   │   └── 15-enterprise-data-platform/
+│   ├── data-science/
+│   │   ├── 21-neo4j-retail-graph/
+│   │   ├── 22-graphrag-neo4j/
+│   │   └── 25-nlp-ticket-classification/
+│   ├── finanzas/24-market-risk-backtesting/
+│   ├── geoespacial/26-geospatial-pipeline/
+│   ├── energia/27-oil-gas-decline-curves/
+│   ├── mineria/28-mining-grade-model/
 │   └── advanced/
 │       ├── 16-ecommerce-data-lake/
 │       ├── 17-iot-streaming/
@@ -933,6 +955,92 @@ datos.
 
 ------------------------------------------------------------------------
 
+# Proyectos adicionales: Snowflake, grafos, GraphRAG y sectores
+
+Estos ocho proyectos **ya están implementados** en el repositorio, con código, pruebas y README propio.
+
+## 21. Grafo de compras en Neo4j
+
+**Objetivo:** modelar compras como grafo, recomendar productos por similitud de Jaccard y detectar comunidades con Louvain.
+
+**Tecnologías:** Neo4j 5, Cypher, Graph Data Science, Python, pandas.
+
+**Código:** [`data-science/21-neo4j-retail-graph`](data-science/21-neo4j-retail-graph)
+
+**Criterios de aceptación:** carga idempotente, recomendación en Cypher equivalente al baseline en Python, y hit-rate@5 muy superior al azar (0,785 vs ~0,125 en datos sintéticos).
+
+## 22. GraphRAG con Neo4j
+
+**Objetivo:** responder preguntas de varios saltos combinando búsqueda vectorial con un grafo de conocimiento extraído por un LLM.
+
+**Tecnologías:** Neo4j (índice vectorial), Python, LLM (Anthropic), sentence-transformers.
+
+**Código:** [`data-science/22-graphrag-neo4j`](data-science/22-graphrag-neo4j)
+
+**Criterios de aceptación:** ingesta idempotente, salida del LLM validada, respuestas con citas y evaluación comparativa *vector-only* vs *GraphRAG*.
+
+## 23. ELT en Snowflake
+
+**Objetivo:** pipeline ELT con carga por `COPY INTO`, procesamiento incremental con streams y tasks, cuarentena y marts con dynamic tables.
+
+**Tecnologías:** Snowflake, SQL, Python (snowflake-connector-python).
+
+**Código:** [`semi-senior/23-snowflake-elt`](semi-senior/23-snowflake-elt)
+
+**Criterios de aceptación:** recargar los mismos archivos no duplica datos, las filas inválidas quedan en cuarentena y el consumo de créditos está acotado por un resource monitor.
+
+## 24. Riesgo de mercado y backtesting
+
+**Objetivo:** validar calidad de precios, calcular VaR/CVaR/drawdown y probar una estrategia sin look-ahead, con test de Kupiec sobre el VaR.
+
+**Tecnologías:** Python, pandas, NumPy, SciPy, Parquet.
+
+**Código:** [`finanzas/24-market-risk-backtesting`](finanzas/24-market-risk-backtesting)
+
+**Criterios de aceptación:** un test demuestra que alterar el futuro no cambia retornos pasados; los costos reducen el retorno; el VaR se contrasta con Kupiec.
+
+## 25. NLP: clasificación de tickets
+
+**Objetivo:** clasificar tickets de soporte en español, enmascarando datos personales y derivando a revisión manual los de baja confianza.
+
+**Tecnologías:** Python, scikit-learn (TF-IDF + regresión logística), joblib.
+
+**Código:** [`data-science/25-nlp-ticket-classification`](data-science/25-nlp-ticket-classification)
+
+**Criterios de aceptación:** sin fuga entre train y test, macro-F1 muy superior al baseline (0,93 vs 0,07 en datos sintéticos) y verificación de versión al cargar el modelo.
+
+## 26. Pipeline geoespacial
+
+**Objetivo:** validar y reproyectar datos espaciales, hacer joins y medir cobertura de servicios de emergencia por zona.
+
+**Tecnologías:** GeoPandas, Shapely, pyproj, GeoParquet.
+
+**Código:** [`geoespacial/26-geospatial-pipeline`](geoespacial/26-geospatial-pipeline)
+
+**Criterios de aceptación:** capas sin CRS rechazadas, métricas calculadas en CRS métrico, un radio mayor nunca reduce la cobertura y caso de juguete verificable a mano.
+
+## 27. Oil & Gas: curvas de declinación
+
+**Objetivo:** ajustar curvas de Arps por pozo, estimar EUR con incertidumbre P90/P50/P10 y alertar pozos con bajo desempeño.
+
+**Tecnologías:** Python, SciPy (mínimos cuadrados robustos), pandas.
+
+**Código:** [`energia/27-oil-gas-decline-curves`](energia/27-oil-gas-decline-curves)
+
+**Criterios de aceptación:** acumulada analítica verificada contra integración numérica y recuperación del EUR verdadero (error mediano 2,7 % en datos sintéticos).
+
+## 28. Minería: modelo de leyes
+
+**Objetivo:** QA/QC de sondajes, variograma, kriging ordinario vs IDW y curva tonelaje-ley validada contra una verdad conocida.
+
+**Tecnologías:** Python, SciPy (cKDTree, curve_fit), pandas.
+
+**Código:** [`mineria/28-mining-grade-model`](mineria/28-mining-grade-model)
+
+**Criterios de aceptación:** pesos de kriging suman 1, exactitud en puntos de muestreo, RMSE menor que el baseline y efecto de suavizado documentado.
+
+------------------------------------------------------------------------
+
 ## Estándares de arquitectura
 
 Todos los proyectos deberían aplicar, de acuerdo con su complejidad, los
@@ -1021,6 +1129,10 @@ Orden recomendado para construir el portafolio:
   Especialización         16--20                  E-commerce, IoT,
                                                   finanzas, ML features y
                                                   capstone
+
+  Grafos, Snowflake y     21--28                  Neo4j, GraphRAG, Snowflake,
+  sectores                                        finanzas, NLP, GIS, oil & gas
+                                                  y minería
   -----------------------------------------------------------------------
 
 No es necesario completar todos los proyectos con la misma profundidad.
