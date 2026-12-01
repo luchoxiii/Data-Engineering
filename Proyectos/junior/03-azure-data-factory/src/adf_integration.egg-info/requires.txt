@@ -1,0 +1,10 @@
+pandas>=2.2.0
+python-dotenv>=1.0.1
+
+[azure]
+azure-identity>=1.16.0
+azure-storage-file-datalake>=12.14.0
+pyodbc>=5.1.0
+
+[dev]
+pytest>=8.0.0

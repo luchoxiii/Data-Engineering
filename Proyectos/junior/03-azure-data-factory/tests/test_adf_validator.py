@@ -1,0 +1,44 @@
+"""Pruebas unitarias para el validador estructural y de integridad de artefactos ADF."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from adf_integration.adf_validator import validate_adf_directory
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_project_adf_artifacts_are_valid() -> None:
+    report = validate_adf_directory(PROJECT_ROOT / "adf")
+    assert report.is_valid, f"Errores inesperados en adf/: {report.errors}"
+    assert report.linked_services == ["ls_adls_gen2", "ls_azure_sql", "ls_key_vault"]
+    assert report.datasets == [
+        "ds_adls_sales_raw",
+        "ds_azure_sql_stg_sales",
+        "ds_source_sales_csv",
+    ]
+    assert report.pipelines == ["pl_ingest_sales_to_sql"]
+    assert report.triggers == ["tr_daily_sales_ingestion"]
+
+
+def test_validator_catches_broken_dataset_reference(tmp_path: Path) -> None:
+    for sub in ("linked_services", "datasets", "pipelines", "triggers"):
+        (tmp_path / sub).mkdir()
+
+    (tmp_path / "datasets" / "ds_bad.json").write_text(
+        json.dumps(
+            {
+                "name": "ds_bad",
+                "properties": {
+                    "linkedServiceName": {"referenceName": "ls_missing"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = validate_adf_directory(tmp_path)
+    assert not report.is_valid
+    assert any("ls_missing" in err for err in report.errors)

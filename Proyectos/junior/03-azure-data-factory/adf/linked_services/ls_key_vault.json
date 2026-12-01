@@ -1,0 +1,17 @@
+{
+  "name": "ls_key_vault",
+  "type": "Microsoft.DataFactory/factories/linkedservices",
+  "properties": {
+    "description": "Azure Key Vault Linked Service usando System-Assigned Managed Identity (OWASP A01/A02)",
+    "type": "AzureKeyVault",
+    "parameters": {
+      "keyVaultName": {
+        "type": "String",
+        "defaultValue": "kv-retail-adf-dev"
+      }
+    },
+    "typeProperties": {
+      "baseUrl": "@{concat('https://', linkedService().keyVaultName, '.vault.azure.net/')}"
+    }
+  }
+}

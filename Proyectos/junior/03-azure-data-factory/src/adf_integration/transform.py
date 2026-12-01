@@ -1,0 +1,152 @@
+"""Validación, limpieza y cuarentena sanitizada contra CSV Formula Injection (OWASP A03)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+from adf_integration.logger import get_logger
+
+logger = get_logger(__name__)
+
+REQUIRED_COLUMNS: tuple[str, ...] = (
+    "sale_id",
+    "sale_date",
+    "region",
+    "store_code",
+    "product_sku",
+    "quantity",
+    "unit_price",
+)
+
+MAX_FIELD_LENGTHS: dict[str, int] = {
+    "sale_id": 50,
+    "region": 50,
+    "store_code": 30,
+    "product_sku": 50,
+}
+
+NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
+FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+
+@dataclass(frozen=True)
+class TransformResult:
+    valid_df: pd.DataFrame
+    quarantine_df: pd.DataFrame
+    rows_read: int
+    duplicates_removed: int
+
+
+def sanitize_csv_value(value: object) -> object:
+    """Neutraliza CSV Formula Injection (OWASP CWE-1236) al exportar cuarentena."""
+    if pd.isna(value):
+        return value
+    text = str(value)
+    if text and text[0] in FORMULA_PREFIXES:
+        if text[0] == "-":
+            try:
+                float(text)
+                return text
+            except ValueError:
+                pass
+        return f"'{text}"
+    return text
+
+
+def _clean_text(series: pd.Series) -> pd.Series:
+    cleaned = series.astype("string").str.strip()
+    return cleaned.mask(cleaned.str.lower().isin(NULL_SENTINELS), pd.NA)
+
+
+def transform_sales_csv(
+    csv_path: Path,
+    processing_date: date,
+    source_adls_path: str,
+) -> TransformResult:
+    """Lee el CSV desde ADLS raw, valida reglas de calidad y deduplica por sale_id."""
+    raw_df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=True)
+    raw_df.columns = [c.strip().lower() for c in raw_df.columns]
+
+    missing = [col for col in REQUIRED_COLUMNS if col not in raw_df.columns]
+    if missing:
+        raise ValueError(f"Columnas obligatorias faltantes en '{csv_path.name}': {missing}")
+
+    rows_read = len(raw_df)
+    df = raw_df[list(REQUIRED_COLUMNS)].copy()
+
+    for col in ("sale_id", "region", "store_code", "product_sku"):
+        df[col] = _clean_text(df[col])
+
+    df["sale_id"] = df["sale_id"].str.upper()
+    df["store_code"] = df["store_code"].str.upper()
+    df["product_sku"] = df["product_sku"].str.upper()
+    df["region"] = df["region"].str.title()
+
+    parsed_date = pd.to_datetime(
+        df["sale_date"].astype("string").str.strip(), format="%Y-%m-%d", errors="coerce"
+    )
+    qty = pd.to_numeric(df["quantity"], errors="coerce")
+    price = pd.to_numeric(df["unit_price"], errors="coerce")
+
+    reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
+
+    def _add_reason(mask: pd.Series, msg: str) -> None:
+        nonlocal reasons
+        if mask.any():
+            reasons = reasons.where(~mask, reasons.where(reasons == "", reasons + "; ") + msg)
+
+    for col in ("sale_id", "region", "store_code", "product_sku"):
+        _add_reason(df[col].isna(), f"missing_{col}")
+        _add_reason(df[col].str.len().fillna(0) > MAX_FIELD_LENGTHS[col], f"too_long_{col}")
+
+    _add_reason(parsed_date.isna(), "invalid_sale_date")
+    _add_reason(qty.isna() | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
+    _add_reason(price.isna() | (price <= 0), "invalid_unit_price")
+
+    invalid_mask = reasons != ""
+    quarantine_df = raw_df.loc[invalid_mask].copy()
+    quarantine_df["rejection_reason"] = reasons.loc[invalid_mask].values
+    quarantine_df = quarantine_df.reset_index(drop=True)
+
+    valid_df = df.loc[~invalid_mask].copy()
+    valid_df["sale_date"] = parsed_date.loc[~invalid_mask].dt.strftime("%Y-%m-%d")
+    valid_df["quantity"] = qty.loc[~invalid_mask].astype(int)
+    valid_df["unit_price"] = price.loc[~invalid_mask].round(2)
+    valid_df["total_amount"] = (valid_df["quantity"] * valid_df["unit_price"]).round(2)
+    valid_df["processing_date"] = processing_date.isoformat()
+    valid_df["source_path"] = source_adls_path
+
+    before_dedup = len(valid_df)
+    valid_df = valid_df.drop_duplicates(subset=["sale_id"], keep="last").reset_index(drop=True)
+    duplicates_removed = before_dedup - len(valid_df)
+
+    logger.info(
+        "Transformación completada: leídas=%d | válidas=%d | cuarentena=%d | duplicados=%d",
+        rows_read,
+        len(valid_df),
+        len(quarantine_df),
+        duplicates_removed,
+    )
+    return TransformResult(
+        valid_df=valid_df,
+        quarantine_df=quarantine_df,
+        rows_read=rows_read,
+        duplicates_removed=duplicates_removed,
+    )
+
+
+def save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
+    if quarantine_df.empty:
+        return None
+    quarantine_dir.mkdir(parents=True, exist_ok=True)
+    out_path = quarantine_dir / f"quarantine_{run_id}.csv"
+    safe_df = quarantine_df.copy()
+    for col in safe_df.columns:
+        safe_df[col] = safe_df[col].map(sanitize_csv_value)
+    safe_df.to_csv(out_path, index=False)
+    logger.warning("Registros en cuarentena (%d): %s", len(quarantine_df), out_path)
+    return out_path

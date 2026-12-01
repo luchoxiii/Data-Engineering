@@ -1,0 +1,25 @@
+{
+  "name": "ls_azure_sql",
+  "type": "Microsoft.DataFactory/factories/linkedservices",
+  "properties": {
+    "description": "Azure SQL Database Linked Service con TLS estricto y Managed Identity (sin passwords en claro)",
+    "type": "AzureSqlDatabase",
+    "parameters": {
+      "sqlServerFqdn": {
+        "type": "String",
+        "defaultValue": "sql-retail-adf-dev.database.windows.net"
+      },
+      "databaseName": {
+        "type": "String",
+        "defaultValue": "sqldb-retail-dw"
+      }
+    },
+    "typeProperties": {
+      "server": "@{linkedService().sqlServerFqdn}",
+      "database": "@{linkedService().databaseName}",
+      "encrypt": "mandatory",
+      "trustServerCertificate": false,
+      "authenticationType": "SystemAssignedManagedIdentity"
+    }
+  }
+}

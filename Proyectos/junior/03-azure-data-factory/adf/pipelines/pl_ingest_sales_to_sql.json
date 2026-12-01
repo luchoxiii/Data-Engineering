@@ -1,0 +1,155 @@
+{
+  "name": "pl_ingest_sales_to_sql",
+  "type": "Microsoft.DataFactory/factories/pipelines",
+  "properties": {
+    "description": "Pipeline parametrizado: valida CSV de origen, copia a ADLS Gen2 raw, carga staging y ejecuta MERGE idempotente en Azure SQL",
+    "parameters": {
+      "targetContainer": {
+        "type": "String",
+        "defaultValue": "datalake"
+      },
+      "sourceFolderPath": {
+        "type": "String",
+        "defaultValue": "landing/sales"
+      },
+      "sourceFileName": {
+        "type": "String",
+        "defaultValue": "sales_daily.csv"
+      },
+      "processingDate": {
+        "type": "String",
+        "defaultValue": "2025-02-28"
+      }
+    },
+    "activities": [
+      {
+        "name": "ValidateSourceFile",
+        "type": "Validation",
+        "typeProperties": {
+          "dataset": {
+            "referenceName": "ds_source_sales_csv",
+            "type": "DatasetReference",
+            "parameters": {
+              "containerName": "@pipeline().parameters.targetContainer",
+              "folderPath": "@pipeline().parameters.sourceFolderPath",
+              "fileName": "@pipeline().parameters.sourceFileName"
+            }
+          },
+          "timeout": "0.00:05:00",
+          "sleep": 10,
+          "minimumSize": 1
+        }
+      },
+      {
+        "name": "CopySourceToAdlsRaw",
+        "type": "Copy",
+        "dependsOn": [
+          {
+            "activity": "ValidateSourceFile",
+            "dependencyConditions": ["Succeeded"]
+          }
+        ],
+        "policy": {
+          "timeout": "0.00:15:00",
+          "retry": 2,
+          "retryIntervalInSeconds": 30
+        },
+        "inputs": [
+          {
+            "referenceName": "ds_source_sales_csv",
+            "type": "DatasetReference",
+            "parameters": {
+              "containerName": "@pipeline().parameters.targetContainer",
+              "folderPath": "@pipeline().parameters.sourceFolderPath",
+              "fileName": "@pipeline().parameters.sourceFileName"
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "referenceName": "ds_adls_sales_raw",
+            "type": "DatasetReference",
+            "parameters": {
+              "containerName": "@pipeline().parameters.targetContainer",
+              "processingDate": "@pipeline().parameters.processingDate",
+              "fileName": "@pipeline().parameters.sourceFileName"
+            }
+          }
+        ],
+        "typeProperties": {
+          "source": {
+            "type": "DelimitedTextSource"
+          },
+          "sink": {
+            "type": "DelimitedTextSink"
+          }
+        }
+      },
+      {
+        "name": "CopyAdlsToSqlStaging",
+        "type": "Copy",
+        "dependsOn": [
+          {
+            "activity": "CopySourceToAdlsRaw",
+            "dependencyConditions": ["Succeeded"]
+          }
+        ],
+        "policy": {
+          "timeout": "0.00:20:00",
+          "retry": 2,
+          "retryIntervalInSeconds": 30
+        },
+        "inputs": [
+          {
+            "referenceName": "ds_adls_sales_raw",
+            "type": "DatasetReference",
+            "parameters": {
+              "containerName": "@pipeline().parameters.targetContainer",
+              "processingDate": "@pipeline().parameters.processingDate",
+              "fileName": "@pipeline().parameters.sourceFileName"
+            }
+          }
+        ],
+        "outputs": [
+          {
+            "referenceName": "ds_azure_sql_stg_sales",
+            "type": "DatasetReference"
+          }
+        ],
+        "typeProperties": {
+          "source": {
+            "type": "DelimitedTextSource"
+          },
+          "sink": {
+            "type": "AzureSqlSink",
+            "writeBehavior": "insert",
+            "sqlWriterUseTableLock": true
+          }
+        }
+      },
+      {
+        "name": "MergeStagingToCurated",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "CopyAdlsToSqlStaging",
+            "dependencyConditions": ["Succeeded"]
+          }
+        ],
+        "linkedServiceName": {
+          "referenceName": "ls_azure_sql",
+          "type": "LinkedServiceReference"
+        },
+        "typeProperties": {
+          "storedProcedureName": "[adf].[usp_merge_sales_from_staging]",
+          "storedProcedureParameters": {
+            "processing_date": {
+              "value": "@pipeline().parameters.processingDate",
+              "type": "Date"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
