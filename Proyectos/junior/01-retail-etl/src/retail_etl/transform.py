@@ -69,15 +69,16 @@ NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "n
 
 
 def sanitize_csv_value(value: object) -> object:
-    """Mitiga CSV Formula Injection (OWASP CWE-1236) al exportar cuarentena."""
+    """Mitiga CSV Formula Injection (OWASP CWE-1236), incluso con espacios previos."""
     if pd.isna(value):
         return value
     text = str(value)
-    if text and text[0] in FORMULA_PREFIXES:
+    stripped = text.lstrip(" ")
+    if stripped and stripped[0] in FORMULA_PREFIXES:
         # Evita alterar números negativos legítimos como "-2" o "-10.5"
-        if text[0] == "-":
+        if stripped[0] == "-":
             try:
-                float(text)
+                float(stripped)
                 return text
             except ValueError:
                 pass

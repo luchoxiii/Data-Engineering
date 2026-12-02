@@ -56,6 +56,7 @@ def test_owasp_a02_rejects_invalid_sslmode() -> None:
 def test_owasp_a03_csv_formula_injection_sanitized(tmp_path: Path) -> None:
     """CWE-1236: fórmulas peligrosas en cuarentena se neutralizan sin romper números negativos."""
     assert sanitize_csv_value("=cmd|'/C calc'!A0") == "'=cmd|'/C calc'!A0"
+    assert sanitize_csv_value("  =1+1") == "'  =1+1"
     assert sanitize_csv_value("+SUM(1,2)") == "'+SUM(1,2)"
     assert sanitize_csv_value("@HYPERLINK(\"http://evil\")") == "'@HYPERLINK(\"http://evil\")"
     assert sanitize_csv_value("-cmd|' /C calc'!A0") == "'-cmd|' /C calc'!A0"

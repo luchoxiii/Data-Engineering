@@ -1,5 +1,7 @@
 # 01. Pipeline ETL de Ventas Minoristas
 
+> **Idioma / Language:** **Español** | [English](README.en.md)
+
 Pipeline ETL modular e idempotente que ingiere uno o varios archivos CSV de ventas minoristas, aplica reglas de calidad de datos, separa registros inválidos en cuarentena y carga los datos limpios en **PostgreSQL** con auditoría de ejecuciones.
 
 ## Arquitectura y flujo de datos
