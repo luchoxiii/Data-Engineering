@@ -1,5 +1,7 @@
 # 02. Data Lake Básico en GCP
 
+> **Idioma / Language:** **Español** | [English](README.en.md)
+
 Data Lake reproducible en **Google Cloud Platform** que organiza archivos originales (CSV y JSON) en una zona `raw/`, los valida y convierte a **Parquet particionado** con **PyArrow** en una zona `processed/`, y los expone en **BigQuery** tanto como tabla externa (Hive-particionada) como tabla nativa particionada y clusterizada.
 
 Incluye un modo `STORAGE_MODE=local` que replica la estructura del bucket en disco para desarrollar y probar el pipeline completo sin costos ni credenciales de GCP.

@@ -65,6 +65,7 @@ def run_pipeline(
         raw_prefix=config.raw_prefix,
         processed_prefix=config.processed_prefix,
         compression=config.parquet_compression,
+        max_file_size_mb=config.max_input_file_mb,
     )
     save_quarantine(transform_result.quarantine_df, config.quarantine_dir, run_id)
 

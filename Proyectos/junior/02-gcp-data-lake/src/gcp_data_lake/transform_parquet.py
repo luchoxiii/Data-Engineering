@@ -61,14 +61,15 @@ NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "n
 
 
 def sanitize_csv_value(value: object) -> object:
-    """Mitiga CSV Formula Injection (OWASP CWE-1236) al exportar cuarentena."""
+    """Mitiga CSV Formula Injection (OWASP CWE-1236), incluso con espacios previos."""
     if pd.isna(value):
         return value
     text = str(value)
-    if text and text[0] in FORMULA_PREFIXES:
-        if text[0] == "-":
+    stripped = text.lstrip(" ")
+    if stripped and stripped[0] in FORMULA_PREFIXES:
+        if stripped[0] == "-":
             try:
-                float(text)
+                float(stripped)
                 return text
             except ValueError:
                 pass
@@ -211,6 +212,7 @@ def transform_raw_to_parquet(
     raw_prefix: str = "raw",
     processed_prefix: str = "processed",
     compression: str = "snappy",
+    max_file_size_mb: int = 100,
 ) -> ParquetTransformResult:
     """Lee CSV/JSON de `raw/orders/`, transforma con PyArrow y guarda Parquet particionado."""
     raw_keys = [
@@ -220,7 +222,15 @@ def transform_raw_to_parquet(
     if not raw_keys:
         raise FileNotFoundError(f"No hay archivos CSV/JSON en '{raw_prefix}/orders'.")
 
-    frames = [_read_raw_object(key, storage.download_bytes(key)) for key in raw_keys]
+    max_bytes = max_file_size_mb * 1024 * 1024
+    frames: list[pd.DataFrame] = []
+    for key in raw_keys:
+        raw_bytes = storage.download_bytes(key)
+        if len(raw_bytes) > max_bytes:
+            raise ValueError(
+                f"El objeto raw '{key}' excede el límite permitido de {max_file_size_mb} MB."
+            )
+        frames.append(_read_raw_object(key, raw_bytes))
     raw_df = pd.concat(frames, ignore_index=True)
 
     valid_df, quarantine_df, duplicates_removed = clean_and_validate_orders(raw_df)

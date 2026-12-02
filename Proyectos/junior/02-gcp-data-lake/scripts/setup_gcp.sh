@@ -11,6 +11,12 @@ DATASET="${4:-retail_datalake}"
 SA_NAME="datalake-etl-sa"
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
+# Validación estricta de parámetros (OWASP A03 / CWE-78)
+[[ "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "PROJECT_ID inválido" >&2; exit 1; }
+[[ "${BUCKET_NAME}" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || { echo "BUCKET_NAME inválido" >&2; exit 1; }
+[[ "${LOCATION}" =~ ^[A-Za-z0-9_-]{2,30}$ ]] || { echo "LOCATION inválido" >&2; exit 1; }
+[[ "${DATASET}" =~ ^[A-Za-z_][A-Za-z0-9_]{0,127}$ ]] || { echo "DATASET inválido" >&2; exit 1; }
+
 gcloud config set project "${PROJECT_ID}"
 gcloud services enable storage.googleapis.com bigquery.googleapis.com
 
