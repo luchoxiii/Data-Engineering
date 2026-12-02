@@ -118,7 +118,17 @@
         ],
         "typeProperties": {
           "source": {
-            "type": "DelimitedTextSource"
+            "type": "DelimitedTextSource",
+            "additionalColumns": [
+              {
+                "name": "processing_date",
+                "value": "@pipeline().parameters.processingDate"
+              },
+              {
+                "name": "source_path",
+                "value": "@{concat('raw/sales/processing_date=', pipeline().parameters.processingDate, '/', pipeline().parameters.sourceFileName)}"
+              }
+            ]
           },
           "sink": {
             "type": "AzureSqlSink",

@@ -19,7 +19,7 @@ BEGIN
         product_sku      NVARCHAR(50)   NOT NULL,
         quantity         INT            NOT NULL,
         unit_price       DECIMAL(12, 2) NOT NULL,
-        total_amount     DECIMAL(14, 2) NOT NULL,
+        total_amount     AS (CAST(quantity * unit_price AS DECIMAL(14, 2))) PERSISTED,
         processing_date  DATE           NOT NULL,
         source_path      NVARCHAR(255)  NOT NULL,
         loaded_at_utc    DATETIME2(3)   NOT NULL DEFAULT SYSUTCDATETIME()
@@ -66,19 +66,30 @@ END;
 GO
 
 -- Procedimiento almacenado idempotente (MERGE) invocado desde la actividad StoredProcedure de ADF
+-- Deduplica por sale_id con ROW_NUMBER() para evitar el error 8672 de SQL Server ante re-ejecuciones.
 CREATE OR ALTER PROCEDURE adf.usp_merge_sales_from_staging
     @processing_date DATE
 AS
 BEGIN
     SET NOCOUNT ON;
 
+    WITH deduplicated_staging AS (
+        SELECT
+            sale_id, sale_date, region, store_code, product_sku,
+            quantity, unit_price, total_amount, processing_date, source_path,
+            ROW_NUMBER() OVER (PARTITION BY sale_id ORDER BY loaded_at_utc DESC) AS rn
+        FROM adf.stg_sales
+        WHERE processing_date = @processing_date
+          AND quantity > 0
+          AND unit_price > 0
+    )
     MERGE adf.sales_curated AS tgt
     USING (
         SELECT
             sale_id, sale_date, region, store_code, product_sku,
             quantity, unit_price, total_amount, processing_date, source_path
-        FROM adf.stg_sales
-        WHERE processing_date = @processing_date
+        FROM deduplicated_staging
+        WHERE rn = 1
     ) AS src
     ON tgt.sale_id = src.sale_id
     WHEN MATCHED THEN
