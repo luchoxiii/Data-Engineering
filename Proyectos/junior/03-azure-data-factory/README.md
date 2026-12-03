@@ -1,5 +1,7 @@
 # 03. Integración con Azure Data Factory
 
+> **Idioma / Language:** **Español** | [English](README.en.md)
+
 Pipeline de integración parametrizado con **Azure Data Factory (ADF)**, **Azure Data Lake Storage Gen2 (ADLS Gen2)** y **Azure SQL Database**, diseñado con controles de seguridad **OWASP (Top 10 / ASVS / Container Security)** y soporte completo para desarrollo local con **Podman** o **Docker**.
 
 ## Arquitectura y flujo de datos
