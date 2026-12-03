@@ -1,0 +1,218 @@
+"""Transformación dimensional, hash PII (SHA-256) y cuarentena anti-CSV Injection."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from retail_dw.logger import get_logger
+
+logger = get_logger(__name__)
+
+NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
+FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+MAX_DIM_LENGTHS: dict[str, int] = {
+    "product_id": 50,
+    "product_name": 150,
+    "category": 80,
+    "brand": 80,
+    "customer_id": 50,
+    "full_name": 120,
+    "segment": 40,
+    "city": 80,
+    "country": 60,
+    "store_id": 30,
+    "store_name": 120,
+    "region": 60,
+    "store_type": 40,
+}
+
+
+def _truncate_dim_columns(df: pd.DataFrame, columns: tuple[str, ...]) -> pd.DataFrame:
+    for col in columns:
+        max_len = MAX_DIM_LENGTHS[col]
+        df[col] = df[col].astype("string").str.slice(0, max_len)
+    return df
+
+
+@dataclass(frozen=True)
+class SalesValidationResult:
+    valid_df: pd.DataFrame
+    quarantine_df: pd.DataFrame
+    rows_read: int
+
+
+def hash_pii_email(email: str) -> str:
+    """Seudonimiza emails con SHA-256 para evitar almacenar PII en claro en el DWH."""
+    normalized = email.strip().lower().encode("utf-8")
+    return hashlib.sha256(normalized).hexdigest()
+
+
+def sanitize_csv_value(value: object) -> object:
+    """Neutraliza CSV Formula Injection (OWASP CWE-1236), incluso con espacios previos."""
+    if pd.isna(value):
+        return value
+    text = str(value)
+    stripped = text.lstrip(" ")
+    if stripped and stripped[0] in FORMULA_PREFIXES:
+        if stripped[0] == "-":
+            try:
+                float(stripped)
+                return text
+            except ValueError:
+                pass
+        return f"'{text}"
+    return text
+
+
+def read_checked_csv(csv_path: Path, max_file_size_mb: int = 100) -> pd.DataFrame:
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Archivo operacional no encontrado: {csv_path}")
+    if csv_path.stat().st_size > max_file_size_mb * 1024 * 1024:
+        raise ValueError(
+            f"El archivo '{csv_path.name}' excede el límite permitido de {max_file_size_mb} MB."
+        )
+    df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=True)
+    df.columns = [c.strip().lower() for c in df.columns]
+    return df
+
+
+def _clean_text(series: pd.Series) -> pd.Series:
+    cleaned = series.astype("string").str.strip()
+    return cleaned.mask(cleaned.str.lower().isin(NULL_SENTINELS), pd.NA)
+
+
+def prepare_customers(raw_df: pd.DataFrame) -> pd.DataFrame:
+    df = raw_df.copy()
+    for col in ("customer_id", "full_name", "email", "segment", "city", "country"):
+        df[col] = _clean_text(df[col])
+    df = df.dropna(subset=["customer_id", "full_name", "email"]).copy()
+    df["customer_id"] = df["customer_id"].str.upper()
+    df["email_hash"] = df["email"].map(hash_pii_email)
+    df["segment"] = df["segment"].fillna("Regular").str.title()
+    df["city"] = df["city"].fillna("Unknown").str.title()
+    df["country"] = df["country"].fillna("Unknown").str.title()
+    df = _truncate_dim_columns(df, ("customer_id", "full_name", "segment", "city", "country"))
+    return df[["customer_id", "full_name", "email_hash", "segment", "city", "country"]].drop_duplicates(
+        subset=["customer_id"], keep="last"
+    )
+
+
+def prepare_products(raw_df: pd.DataFrame) -> pd.DataFrame:
+    df = raw_df.copy()
+    for col in ("product_id", "product_name", "category", "brand"):
+        df[col] = _clean_text(df[col])
+    df["unit_cost"] = pd.to_numeric(df["unit_cost"], errors="coerce")
+    df = df.dropna(subset=["product_id", "product_name", "category", "unit_cost"]).copy()
+    df = df[df["unit_cost"] >= 0].copy()
+    df["product_id"] = df["product_id"].str.upper()
+    df["category"] = df["category"].str.title()
+    df["brand"] = df["brand"].fillna("Generic").str.title()
+    df["unit_cost"] = df["unit_cost"].round(2)
+    df = _truncate_dim_columns(df, ("product_id", "product_name", "category", "brand"))
+    return df[["product_id", "product_name", "category", "brand", "unit_cost"]].drop_duplicates(
+        subset=["product_id"], keep="last"
+    )
+
+
+def prepare_stores(raw_df: pd.DataFrame) -> pd.DataFrame:
+    df = raw_df.copy()
+    for col in ("store_id", "store_name", "region", "city", "store_type"):
+        df[col] = _clean_text(df[col])
+    df = df.dropna(subset=["store_id", "store_name", "region"]).copy()
+    df["store_id"] = df["store_id"].str.upper()
+    df["city"] = df["city"].fillna("Unknown").str.title()
+    df["store_type"] = df["store_type"].fillna("Standard").str.title()
+    df = _truncate_dim_columns(df, ("store_id", "store_name", "region", "city", "store_type"))
+    return df[["store_id", "store_name", "region", "city", "store_type"]].drop_duplicates(
+        subset=["store_id"], keep="last"
+    )
+
+
+def validate_sales_facts(
+    raw_df: pd.DataFrame,
+    valid_product_ids: set[str],
+    valid_customer_ids: set[str],
+    valid_store_ids: set[str],
+    product_costs: dict[str, float],
+) -> SalesValidationResult:
+    """Valida reglas de calidad e integridad referencial antes de cargar fact_sales."""
+    rows_read = len(raw_df)
+    if rows_read == 0:
+        return SalesValidationResult(pd.DataFrame(), pd.DataFrame(), 0)
+
+    df = raw_df.copy()
+    for col in ("sale_id", "product_id", "customer_id", "store_id"):
+        df[col] = _clean_text(df[col]).str.upper()
+
+    sale_date = pd.to_datetime(df["sale_date"].astype("string").str.strip(), format="%Y-%m-%d", errors="coerce")
+    updated_at = pd.to_datetime(df["updated_at"].astype("string").str.strip(), utc=True, errors="coerce")
+    qty = pd.to_numeric(df["quantity"], errors="coerce")
+    price = pd.to_numeric(df["unit_price"], errors="coerce")
+    discount = pd.to_numeric(_clean_text(df["discount_pct"]).fillna("0"), errors="coerce")
+
+    reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
+
+    def _add(mask: pd.Series, msg: str) -> None:
+        nonlocal reasons
+        if mask.any():
+            reasons = reasons.where(~mask, reasons.where(reasons == "", reasons + "; ") + msg)
+
+    _add(df["sale_id"].isna() | (df["sale_id"].str.len().fillna(0) > 50), "invalid_sale_id")
+    _add(sale_date.isna(), "invalid_sale_date")
+    _add(updated_at.isna(), "invalid_updated_at")
+    _add(~df["product_id"].isin(valid_product_ids), "unknown_product_id")
+    _add(~df["customer_id"].isin(valid_customer_ids), "unknown_customer_id")
+    _add(~df["store_id"].isin(valid_store_ids), "unknown_store_id")
+    _add(qty.isna() | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
+    _add(price.isna() | (price <= 0), "invalid_unit_price")
+    _add(discount.isna() | (discount < 0) | (discount > 100), "invalid_discount_pct")
+
+    invalid_mask = reasons != ""
+    quarantine_df = raw_df.loc[invalid_mask].copy()
+    quarantine_df["rejection_reason"] = reasons.loc[invalid_mask].values
+    quarantine_df = quarantine_df.reset_index(drop=True)
+
+    valid_df = df.loc[~invalid_mask].copy()
+    if not valid_df.empty:
+        valid_df["sale_date"] = sale_date.loc[~invalid_mask].dt.date
+        valid_df["date_sk"] = sale_date.loc[~invalid_mask].dt.strftime("%Y%m%d").astype(int)
+        valid_df["quantity"] = qty.loc[~invalid_mask].astype(int)
+        valid_df["unit_price"] = price.loc[~invalid_mask].round(2)
+        valid_df["discount_pct"] = discount.loc[~invalid_mask].round(2)
+        valid_df["gross_amount"] = (valid_df["quantity"] * valid_df["unit_price"]).round(2)
+        valid_df["net_amount"] = (
+            valid_df["gross_amount"] * (1.0 - valid_df["discount_pct"] / 100.0)
+        ).round(2)
+        valid_df["cost_amount"] = (
+            valid_df["quantity"] * valid_df["product_id"].map(product_costs)
+        ).round(2)
+        valid_df["margin_amount"] = (valid_df["net_amount"] - valid_df["cost_amount"]).round(2)
+        valid_df["source_updated_at"] = updated_at.loc[~invalid_mask].dt.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        valid_df = valid_df.drop_duplicates(subset=["sale_id"], keep="last").reset_index(drop=True)
+
+    logger.info(
+        "Validación de hechos: leídas=%d | válidas=%d | cuarentena=%d",
+        rows_read,
+        len(valid_df),
+        len(quarantine_df),
+    )
+    return SalesValidationResult(valid_df=valid_df, quarantine_df=quarantine_df, rows_read=rows_read)
+
+
+def save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
+    if quarantine_df.empty:
+        return None
+    quarantine_dir.mkdir(parents=True, exist_ok=True)
+    path = quarantine_dir / f"quarantine_{run_id}.csv"
+    safe_df = quarantine_df.copy()
+    for col in safe_df.columns:
+        safe_df[col] = safe_df[col].map(sanitize_csv_value)
+    safe_df.to_csv(path, index=False)
+    logger.warning("Registros de ventas en cuarentena (%d): %s", len(quarantine_df), path)
+    return path

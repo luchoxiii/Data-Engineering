@@ -1,0 +1,478 @@
+"""Cargador dimensional en esquema estrella (SQLite local y PostgreSQL) con watermarks."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timezone
+from typing import Any, Iterator
+
+import pandas as pd
+import psycopg
+
+from retail_dw.config import WarehouseConfig
+from retail_dw.logger import get_logger
+
+logger = get_logger(__name__)
+
+MONTH_NAMES: tuple[str, ...] = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+SQLITE_STAR_SCHEMA_DDL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS dim_date (
+    date_sk       INTEGER PRIMARY KEY,
+    full_date     TEXT NOT NULL UNIQUE,
+    year          INTEGER NOT NULL,
+    quarter       INTEGER NOT NULL,
+    month         INTEGER NOT NULL,
+    month_name    TEXT NOT NULL,
+    day           INTEGER NOT NULL,
+    day_of_week   INTEGER NOT NULL,
+    is_weekend    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dim_product (
+    product_sk    INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id    TEXT NOT NULL UNIQUE,
+    product_name  TEXT NOT NULL,
+    category      TEXT NOT NULL,
+    brand         TEXT NOT NULL,
+    unit_cost     REAL NOT NULL CHECK (unit_cost >= 0),
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dim_customer (
+    customer_sk   INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id   TEXT NOT NULL UNIQUE,
+    full_name     TEXT NOT NULL,
+    email_hash    TEXT NOT NULL,
+    segment       TEXT NOT NULL,
+    city          TEXT NOT NULL,
+    country       TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dim_store (
+    store_sk      INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id      TEXT NOT NULL UNIQUE,
+    store_name    TEXT NOT NULL,
+    region        TEXT NOT NULL,
+    city          TEXT NOT NULL,
+    store_type    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fact_sales (
+    sales_sk          INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id           TEXT NOT NULL UNIQUE,
+    date_sk           INTEGER NOT NULL REFERENCES dim_date(date_sk),
+    product_sk        INTEGER NOT NULL REFERENCES dim_product(product_sk),
+    customer_sk       INTEGER NOT NULL REFERENCES dim_customer(customer_sk),
+    store_sk          INTEGER NOT NULL REFERENCES dim_store(store_sk),
+    quantity          INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price        REAL NOT NULL CHECK (unit_price > 0),
+    discount_pct      REAL NOT NULL DEFAULT 0.0 CHECK (discount_pct >= 0 AND discount_pct <= 100),
+    gross_amount      REAL NOT NULL CHECK (gross_amount >= 0),
+    net_amount        REAL NOT NULL CHECK (net_amount >= 0),
+    cost_amount       REAL NOT NULL CHECK (cost_amount >= 0),
+    margin_amount     REAL NOT NULL,
+    source_updated_at TEXT NOT NULL,
+    loaded_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS etl_watermarks (
+    entity_name     TEXT PRIMARY KEY,
+    last_watermark  TEXT NOT NULL,
+    last_run_id     TEXT NOT NULL,
+    rows_loaded     INTEGER NOT NULL DEFAULT 0,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE VIEW IF NOT EXISTS vw_sales_bi AS
+SELECT
+    f.sale_id, d.full_date, d.year, d.quarter, d.month, d.month_name, d.is_weekend,
+    p.product_id, p.product_name, p.category, p.brand,
+    c.customer_id, c.segment AS customer_segment, c.city AS customer_city,
+    s.store_id, s.store_name, s.region AS store_region, s.store_type,
+    f.quantity, f.unit_price, f.discount_pct,
+    f.gross_amount, f.net_amount, f.cost_amount, f.margin_amount
+FROM fact_sales f
+JOIN dim_date     d ON f.date_sk     = d.date_sk
+JOIN dim_product  p ON f.product_sk  = p.product_sk
+JOIN dim_customer c ON f.customer_sk = c.customer_sk
+JOIN dim_store    s ON f.store_sk    = s.store_sk;
+"""
+
+# Consultas SQL estáticas por dialecto (sin interpolación dinámica / Bandit B608 clean)
+SQL_BY_DIALECT: dict[str, dict[str, str]] = {
+    "sqlite": {
+        "upsert_product": """
+            INSERT INTO dim_product (product_id, product_name, category, brand, unit_cost, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (product_id) DO UPDATE SET
+                product_name = EXCLUDED.product_name,
+                category     = EXCLUDED.category,
+                brand        = EXCLUDED.brand,
+                unit_cost    = EXCLUDED.unit_cost,
+                updated_at   = EXCLUDED.updated_at
+        """,
+        "upsert_customer": """
+            INSERT INTO dim_customer (customer_id, full_name, email_hash, segment, city, country, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (customer_id) DO UPDATE SET
+                full_name  = EXCLUDED.full_name,
+                email_hash = EXCLUDED.email_hash,
+                segment    = EXCLUDED.segment,
+                city       = EXCLUDED.city,
+                country    = EXCLUDED.country,
+                updated_at = EXCLUDED.updated_at
+        """,
+        "upsert_store": """
+            INSERT INTO dim_store (store_id, store_name, region, city, store_type, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (store_id) DO UPDATE SET
+                store_name = EXCLUDED.store_name,
+                region     = EXCLUDED.region,
+                city       = EXCLUDED.city,
+                store_type = EXCLUDED.store_type,
+                updated_at = EXCLUDED.updated_at
+        """,
+        "select_products": "SELECT product_id, product_sk FROM dim_product",
+        "select_customers": "SELECT customer_id, customer_sk FROM dim_customer",
+        "select_stores": "SELECT store_id, store_sk FROM dim_store",
+        "upsert_date": """
+            INSERT INTO dim_date (date_sk, full_date, year, quarter, month, month_name, day, day_of_week, is_weekend)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (date_sk) DO NOTHING
+        """,
+        "get_watermark": "SELECT last_watermark FROM etl_watermarks WHERE entity_name = ?",
+        "upsert_fact": """
+            INSERT INTO fact_sales (
+                sale_id, date_sk, product_sk, customer_sk, store_sk,
+                quantity, unit_price, discount_pct, gross_amount, net_amount,
+                cost_amount, margin_amount, source_updated_at, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (sale_id) DO UPDATE SET
+                date_sk           = EXCLUDED.date_sk,
+                product_sk        = EXCLUDED.product_sk,
+                customer_sk       = EXCLUDED.customer_sk,
+                store_sk          = EXCLUDED.store_sk,
+                quantity          = EXCLUDED.quantity,
+                unit_price        = EXCLUDED.unit_price,
+                discount_pct      = EXCLUDED.discount_pct,
+                gross_amount      = EXCLUDED.gross_amount,
+                net_amount        = EXCLUDED.net_amount,
+                cost_amount       = EXCLUDED.cost_amount,
+                margin_amount     = EXCLUDED.margin_amount,
+                source_updated_at = EXCLUDED.source_updated_at,
+                loaded_at         = EXCLUDED.loaded_at
+        """,
+        "upsert_watermark": """
+            INSERT INTO etl_watermarks (entity_name, last_watermark, last_run_id, rows_loaded, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (entity_name) DO UPDATE SET
+                last_watermark = EXCLUDED.last_watermark,
+                last_run_id    = EXCLUDED.last_run_id,
+                rows_loaded    = EXCLUDED.rows_loaded,
+                updated_at     = EXCLUDED.updated_at
+        """,
+        "kpi_summary": """
+            SELECT
+                COUNT(*) AS transactions,
+                COALESCE(SUM(quantity), 0) AS total_units,
+                ROUND(COALESCE(SUM(net_amount), 0), 2) AS net_revenue,
+                ROUND(COALESCE(AVG(net_amount), 0), 2) AS avg_ticket,
+                ROUND(COALESCE(SUM(margin_amount), 0), 2) AS total_margin
+            FROM vw_sales_bi
+        """,
+        "kpi_monthly": """
+            SELECT year, month, COUNT(*) AS tx, ROUND(SUM(net_amount), 2) AS net_revenue
+            FROM vw_sales_bi
+            GROUP BY year, month
+            ORDER BY year, month
+        """,
+    },
+    "postgres": {
+        "upsert_product": """
+            INSERT INTO dw.dim_product (product_id, product_name, category, brand, unit_cost, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (product_id) DO UPDATE SET
+                product_name = EXCLUDED.product_name,
+                category     = EXCLUDED.category,
+                brand        = EXCLUDED.brand,
+                unit_cost    = EXCLUDED.unit_cost,
+                updated_at   = EXCLUDED.updated_at
+        """,
+        "upsert_customer": """
+            INSERT INTO dw.dim_customer (customer_id, full_name, email_hash, segment, city, country, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (customer_id) DO UPDATE SET
+                full_name  = EXCLUDED.full_name,
+                email_hash = EXCLUDED.email_hash,
+                segment    = EXCLUDED.segment,
+                city       = EXCLUDED.city,
+                country    = EXCLUDED.country,
+                updated_at = EXCLUDED.updated_at
+        """,
+        "upsert_store": """
+            INSERT INTO dw.dim_store (store_id, store_name, region, city, store_type, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (store_id) DO UPDATE SET
+                store_name = EXCLUDED.store_name,
+                region     = EXCLUDED.region,
+                city       = EXCLUDED.city,
+                store_type = EXCLUDED.store_type,
+                updated_at = EXCLUDED.updated_at
+        """,
+        "select_products": "SELECT product_id, product_sk FROM dw.dim_product",
+        "select_customers": "SELECT customer_id, customer_sk FROM dw.dim_customer",
+        "select_stores": "SELECT store_id, store_sk FROM dw.dim_store",
+        "upsert_date": """
+            INSERT INTO dw.dim_date (date_sk, full_date, year, quarter, month, month_name, day, day_of_week, is_weekend)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (date_sk) DO NOTHING
+        """,
+        "get_watermark": "SELECT last_watermark FROM dw.etl_watermarks WHERE entity_name = %s",
+        "upsert_fact": """
+            INSERT INTO dw.fact_sales (
+                sale_id, date_sk, product_sk, customer_sk, store_sk,
+                quantity, unit_price, discount_pct, gross_amount, net_amount,
+                cost_amount, margin_amount, source_updated_at, loaded_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (sale_id) DO UPDATE SET
+                date_sk           = EXCLUDED.date_sk,
+                product_sk        = EXCLUDED.product_sk,
+                customer_sk       = EXCLUDED.customer_sk,
+                store_sk          = EXCLUDED.store_sk,
+                quantity          = EXCLUDED.quantity,
+                unit_price        = EXCLUDED.unit_price,
+                discount_pct      = EXCLUDED.discount_pct,
+                gross_amount      = EXCLUDED.gross_amount,
+                net_amount        = EXCLUDED.net_amount,
+                cost_amount       = EXCLUDED.cost_amount,
+                margin_amount     = EXCLUDED.margin_amount,
+                source_updated_at = EXCLUDED.source_updated_at,
+                loaded_at         = EXCLUDED.loaded_at
+        """,
+        "upsert_watermark": """
+            INSERT INTO dw.etl_watermarks (entity_name, last_watermark, last_run_id, rows_loaded, updated_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (entity_name) DO UPDATE SET
+                last_watermark = EXCLUDED.last_watermark,
+                last_run_id    = EXCLUDED.last_run_id,
+                rows_loaded    = EXCLUDED.rows_loaded,
+                updated_at     = EXCLUDED.updated_at
+        """,
+        "kpi_summary": """
+            SELECT
+                COUNT(*) AS transactions,
+                COALESCE(SUM(quantity), 0) AS total_units,
+                ROUND(COALESCE(SUM(net_amount), 0), 2) AS net_revenue,
+                ROUND(COALESCE(AVG(net_amount), 0), 2) AS avg_ticket,
+                ROUND(COALESCE(SUM(margin_amount), 0), 2) AS total_margin
+            FROM dw.vw_sales_bi
+        """,
+        "kpi_monthly": """
+            SELECT year, month, COUNT(*) AS tx, ROUND(SUM(net_amount), 2) AS net_revenue
+            FROM dw.vw_sales_bi
+            GROUP BY year, month
+            ORDER BY year, month
+        """,
+    },
+}
+
+
+class StarSchemaWarehouse:
+    """Administra el modelo dimensional en SQLite local o PostgreSQL con SQL estático parametrizado."""
+
+    def __init__(self, config: WarehouseConfig) -> None:
+        self.config = config
+        self.is_postgres = config.db_backend == "postgres"
+        self.sql = SQL_BY_DIALECT["postgres" if self.is_postgres else "sqlite"]
+
+    @contextmanager
+    def _connect(self) -> Iterator[Any]:
+        if self.is_postgres:
+            if not self.config.postgres.password:
+                raise ValueError(
+                    "POSTGRES_PASSWORD no está configurado. Definilo en `.env` o variables de entorno."
+                )
+            with psycopg.connect(self.config.postgres.dsn) as conn:
+                yield conn
+            return
+        self.config.sqlite_db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.config.sqlite_db_path)) as conn:
+            conn.execute("PRAGMA foreign_keys = ON;")
+            yield conn
+
+    def init_schema(self) -> None:
+        with self._connect() as conn:
+            if self.is_postgres:
+                ddl1 = (self.config.sql_dir / "01_star_schema_postgres.sql").read_text(encoding="utf-8")
+                ddl2 = (self.config.sql_dir / "02_bi_views_and_queries.sql").read_text(encoding="utf-8")
+                with conn.cursor() as cur:
+                    cur.execute(ddl1)
+                    cur.execute(ddl2)
+            else:
+                conn.executescript(SQLITE_STAR_SCHEMA_DDL)
+            conn.commit()
+        logger.info("Esquema estrella inicializado (%s).", self.config.db_backend)
+
+    def upsert_dimensions(
+        self,
+        products_df: pd.DataFrame,
+        customers_df: pd.DataFrame,
+        stores_df: pd.DataFrame,
+    ) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+        now_utc = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.executemany(
+                self.sql["upsert_product"],
+                [
+                    (r.product_id, r.product_name, r.category, r.brand, float(r.unit_cost), now_utc)
+                    for r in products_df.itertuples(index=False)
+                ],
+            )
+            cur.executemany(
+                self.sql["upsert_customer"],
+                [
+                    (r.customer_id, r.full_name, r.email_hash, r.segment, r.city, r.country, now_utc)
+                    for r in customers_df.itertuples(index=False)
+                ],
+            )
+            cur.executemany(
+                self.sql["upsert_store"],
+                [
+                    (r.store_id, r.store_name, r.region, r.city, r.store_type, now_utc)
+                    for r in stores_df.itertuples(index=False)
+                ],
+            )
+            conn.commit()
+
+            cur.execute(self.sql["select_products"])
+            prod_map = dict(cur.fetchall())
+            cur.execute(self.sql["select_customers"])
+            cust_map = dict(cur.fetchall())
+            cur.execute(self.sql["select_stores"])
+            store_map = dict(cur.fetchall())
+
+        return prod_map, cust_map, store_map
+
+    def upsert_dates(self, dates: list[date]) -> None:
+        if not dates:
+            return
+        rows = []
+        for d in sorted(set(dates)):
+            date_sk = int(d.strftime("%Y%m%d"))
+            quarter = (d.month - 1) // 3 + 1
+            is_weekend = (d.weekday() >= 5) if self.is_postgres else int(d.weekday() >= 5)
+            rows.append(
+                (
+                    date_sk,
+                    d.isoformat(),
+                    d.year,
+                    quarter,
+                    d.month,
+                    MONTH_NAMES[d.month - 1],
+                    d.day,
+                    d.isoweekday(),
+                    is_weekend,
+                )
+            )
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.executemany(self.sql["upsert_date"], rows)
+            conn.commit()
+
+    def get_watermark(self, entity_name: str = "fact_sales") -> str | None:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(self.sql["get_watermark"], (entity_name,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            val = row[0]
+            return val.isoformat() if hasattr(val, "isoformat") else str(val)
+
+    def load_facts_incremental(
+        self,
+        valid_df: pd.DataFrame,
+        prod_map: dict[str, int],
+        cust_map: dict[str, int],
+        store_map: dict[str, int],
+        run_id: str,
+        full_refresh: bool = False,
+    ) -> int:
+        if valid_df.empty:
+            return 0
+
+        watermark = None if full_refresh else self.get_watermark("fact_sales")
+        if watermark:
+            wm_ts = pd.to_datetime(watermark, utc=True)
+            row_ts = pd.to_datetime(valid_df["source_updated_at"], utc=True)
+            to_load = valid_df.loc[row_ts > wm_ts].copy()
+        else:
+            to_load = valid_df.copy()
+
+        if to_load.empty:
+            logger.info("Carga incremental sin nuevos registros posteriores al watermark (%s).", watermark)
+            return 0
+
+        self.upsert_dates(list(to_load["sale_date"]))
+
+        now_utc = datetime.now(timezone.utc).isoformat()
+        max_wm = str(to_load["source_updated_at"].max())
+
+        records = [
+            (
+                str(r.sale_id),
+                int(r.date_sk),
+                int(prod_map[r.product_id]),
+                int(cust_map[r.customer_id]),
+                int(store_map[r.store_id]),
+                int(r.quantity),
+                float(r.unit_price),
+                float(r.discount_pct),
+                float(r.gross_amount),
+                float(r.net_amount),
+                float(r.cost_amount),
+                float(r.margin_amount),
+                str(r.source_updated_at),
+                now_utc,
+            )
+            for r in to_load.itertuples(index=False)
+        ]
+
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.executemany(self.sql["upsert_fact"], records)
+            cur.execute(self.sql["upsert_watermark"], ("fact_sales", max_wm, run_id, len(records), now_utc))
+            conn.commit()
+
+        logger.info("Carga incremental completada: %d hechos cargados | nuevo watermark=%s", len(records), max_wm)
+        return len(records)
+
+    def get_kpi_summary(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(self.sql["kpi_summary"])
+            tx, units, rev, ticket, margin = cur.fetchone()
+            cur.execute(self.sql["kpi_monthly"])
+            monthly = [
+                {"year": y, "month": m, "transactions": c, "net_revenue": float(r)}
+                for y, m, c, r in cur.fetchall()
+            ]
+        return {
+            "transactions": int(tx),
+            "total_units": int(units),
+            "net_revenue": float(rev),
+            "avg_ticket": float(ticket),
+            "total_margin": float(margin),
+            "monthly_trend": monthly,
+        }

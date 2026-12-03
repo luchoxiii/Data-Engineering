@@ -1,0 +1,6 @@
+customer_id,full_name,email,segment,city,country
+C-001,Ana Martinez,ana.martinez@example.com,Premium,Buenos Aires,Argentina
+C-002,Bruno Silva,bruno.silva@example.com,Regular,Cordoba,Argentina
+C-003,Carla Gomez,carla.gomez@example.com,Corporate,Rosario,Argentina
+C-004,Diego Rojas,diego.rojas@example.com,Premium,Mendoza,Argentina
+C-005,Elena Paz,elena.paz@example.com,Regular,Buenos Aires,Argentina
