@@ -47,6 +47,9 @@ def test_owasp_a03_csv_formula_injection_sanitized(tmp_path: Path) -> None:
     assert out is not None
     assert "'=1+1" in out.read_text(encoding="utf-8")
 
+    with pytest.raises(ValueError, match="run_id inválido"):
+        save_quarantine(q_df, tmp_path, run_id="../escape")
+
 
 def test_owasp_a04_rejects_oversized_operational_file(tmp_path: Path) -> None:
     """CWE-400: protege la lectura contra archivos que superen MAX_INPUT_FILE_MB."""

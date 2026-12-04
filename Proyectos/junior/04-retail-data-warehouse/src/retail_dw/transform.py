@@ -6,6 +6,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from retail_dw.logger import get_logger
@@ -71,13 +72,27 @@ def sanitize_csv_value(value: object) -> object:
 def read_checked_csv(csv_path: Path, max_file_size_mb: int = 100) -> pd.DataFrame:
     if not csv_path.exists():
         raise FileNotFoundError(f"Archivo operacional no encontrado: {csv_path}")
-    if csv_path.stat().st_size > max_file_size_mb * 1024 * 1024:
+    size_bytes = csv_path.stat().st_size
+    if size_bytes == 0:
+        raise ValueError(f"Archivo operacional vacío: {csv_path.name}")
+    if size_bytes > max_file_size_mb * 1024 * 1024:
         raise ValueError(
             f"El archivo '{csv_path.name}' excede el límite permitido de {max_file_size_mb} MB."
         )
     df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=True)
-    df.columns = [c.strip().lower() for c in df.columns]
+    normalized = [c.strip().lower() for c in df.columns]
+    seen: set[str] = set()
+    dups = sorted({c for c in normalized if c in seen or seen.add(c)})
+    if dups:
+        raise ValueError(f"Columnas duplicadas tras normalizar en '{csv_path.name}': {dups}")
+    df.columns = normalized
     return df
+
+
+def _require_columns(df: pd.DataFrame, required: tuple[str, ...], entity: str) -> None:
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise ValueError(f"Columnas obligatorias faltantes en {entity}: {missing}")
 
 
 def _clean_text(series: pd.Series) -> pd.Series:
@@ -86,6 +101,7 @@ def _clean_text(series: pd.Series) -> pd.Series:
 
 
 def prepare_customers(raw_df: pd.DataFrame) -> pd.DataFrame:
+    _require_columns(raw_df, ("customer_id", "full_name", "email", "segment", "city", "country"), "customers")
     df = raw_df.copy()
     for col in ("customer_id", "full_name", "email", "segment", "city", "country"):
         df[col] = _clean_text(df[col])
@@ -102,12 +118,13 @@ def prepare_customers(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def prepare_products(raw_df: pd.DataFrame) -> pd.DataFrame:
+    _require_columns(raw_df, ("product_id", "product_name", "category", "brand", "unit_cost"), "products")
     df = raw_df.copy()
     for col in ("product_id", "product_name", "category", "brand"):
         df[col] = _clean_text(df[col])
     df["unit_cost"] = pd.to_numeric(df["unit_cost"], errors="coerce")
     df = df.dropna(subset=["product_id", "product_name", "category", "unit_cost"]).copy()
-    df = df[df["unit_cost"] >= 0].copy()
+    df = df[np.isfinite(df["unit_cost"]) & (df["unit_cost"] >= 0)].copy()
     df["product_id"] = df["product_id"].str.upper()
     df["category"] = df["category"].str.title()
     df["brand"] = df["brand"].fillna("Generic").str.title()
@@ -119,6 +136,7 @@ def prepare_products(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def prepare_stores(raw_df: pd.DataFrame) -> pd.DataFrame:
+    _require_columns(raw_df, ("store_id", "store_name", "region", "city", "store_type"), "stores")
     df = raw_df.copy()
     for col in ("store_id", "store_name", "region", "city", "store_type"):
         df[col] = _clean_text(df[col])
@@ -144,6 +162,11 @@ def validate_sales_facts(
     if rows_read == 0:
         return SalesValidationResult(pd.DataFrame(), pd.DataFrame(), 0)
 
+    _require_columns(
+        raw_df,
+        ("sale_id", "sale_date", "product_id", "customer_id", "store_id", "quantity", "unit_price", "discount_pct", "updated_at"),
+        "sales",
+    )
     df = raw_df.copy()
     for col in ("sale_id", "product_id", "customer_id", "store_id"):
         df[col] = _clean_text(df[col]).str.upper()
@@ -167,9 +190,9 @@ def validate_sales_facts(
     _add(~df["product_id"].isin(valid_product_ids), "unknown_product_id")
     _add(~df["customer_id"].isin(valid_customer_ids), "unknown_customer_id")
     _add(~df["store_id"].isin(valid_store_ids), "unknown_store_id")
-    _add(qty.isna() | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
-    _add(price.isna() | (price <= 0), "invalid_unit_price")
-    _add(discount.isna() | (discount < 0) | (discount > 100), "invalid_discount_pct")
+    _add(qty.isna() | ~np.isfinite(qty) | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
+    _add(price.isna() | ~np.isfinite(price) | (price <= 0), "invalid_unit_price")
+    _add(discount.isna() | ~np.isfinite(discount) | (discount < 0) | (discount > 100), "invalid_discount_pct")
 
     invalid_mask = reasons != ""
     quarantine_df = raw_df.loc[invalid_mask].copy()
@@ -208,8 +231,13 @@ def validate_sales_facts(
 def save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
     if quarantine_df.empty:
         return None
-    quarantine_dir.mkdir(parents=True, exist_ok=True)
-    path = quarantine_dir / f"quarantine_{run_id}.csv"
+    if not run_id or any(ch in run_id for ch in ("/", "\\", "..", "\x00")):
+        raise ValueError(f"run_id inválido o inseguro (CWE-22): '{run_id}'")
+    root = quarantine_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    path = (root / f"quarantine_{run_id}.csv").resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Ruta de cuarentena fuera de directorio permitido: '{run_id}'")
     safe_df = quarantine_df.copy()
     for col in safe_df.columns:
         safe_df[col] = safe_df[col].map(sanitize_csv_value)

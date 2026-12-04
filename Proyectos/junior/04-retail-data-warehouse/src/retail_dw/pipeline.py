@@ -134,10 +134,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    config = load_config()
-    if args.backend:
-        config = replace(config, db_backend=args.backend)
+    logger = get_logger("retail_dw.pipeline")
     try:
+        config = load_config()
+        if args.backend:
+            config = replace(config, db_backend=args.backend)
+        configure_logging(config.log_level)
         summary = run_warehouse_etl(
             config=config,
             sales_files=args.sales_file,
@@ -146,7 +148,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.show_kpis:
             print(json.dumps(summary.kpis, indent=2, ensure_ascii=False))
         return 0
-    except Exception:
+    except Exception as exc:
+        logger.error("Error ejecutando ETL del Data Warehouse: %s: %s", type(exc).__name__, exc)
         return 1
 
 

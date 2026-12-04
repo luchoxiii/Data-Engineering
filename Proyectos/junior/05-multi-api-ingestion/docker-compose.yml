@@ -1,0 +1,25 @@
+# Compatible con Podman Compose (`podman compose up -d`) y Docker Compose (`docker compose up -d`)
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: multi_api_postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-multi_api_db}
+      POSTGRES_USER: ${POSTGRES_USER:-api_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - multi_api_pgdata:/var/lib/postgresql/data
+      - ./sql/01_schema_postgres.sql:/docker-entrypoint-initdb.d/01_schema_postgres.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-api_user} -d ${POSTGRES_DB:-multi_api_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  multi_api_pgdata:

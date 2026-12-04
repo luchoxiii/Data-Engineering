@@ -4,6 +4,11 @@
 
 Analytical retail Data Warehouse modeled as a **Star Schema** with surrogate keys (`*_sk`), watermark-driven incremental loads (`etl_watermarks`), SHA-256 PII pseudonymization, **Power BI**-ready views, **OWASP** hardening, and **Podman / Docker** support.
 
+## Architecture Pattern
+
+- **Pattern:** **Dimensional Data Warehouse — Kimball Star Schema** with surrogate keys (`*_sk`), **Watermark-driven Incremental Loads**, and a semantic BI view layer (`vw_sales_bi`).
+- **Why this pattern:** optimizes OLAP analytical queries (single-hop star joins, fast aggregations, Power BI metrics) over normalized OLTP schemas while enforcing referential integrity and incremental throughput.
+
 ## Dimensional Model (ER Diagram)
 
 ```mermaid
@@ -90,4 +95,47 @@ pytest -v
 
 ## Power BI Integration
 
-Connect Power BI Desktop to PostgreSQL (`localhost:5432`, database `retail_dw`), import `dw.vw_sales_bi` (or `dw.fact_sales` + `dw.dim_*` linked by `*_sk`), and track Net Revenue, Average Ticket, and Margin %.
+Connect Power BI Desktop to PostgreSQL (`localhost:5432` or your cloud host, database `retail_dw`), import `dw.vw_sales_bi` (or `dw.fact_sales` + `dw.dim_*` linked by `*_sk`), and track Net Revenue, Average Ticket, and Margin %.
+
+## Cloud Deployment & Data Loading (Managed PostgreSQL + Power BI Service)
+
+Deploy this Star Schema directly on **AWS RDS for PostgreSQL**, **GCP Cloud SQL**, or **Azure Database for PostgreSQL**:
+
+1. **Configure `.env` (or cloud secrets) with TLS enabled:**
+
+   ```env
+   DB_BACKEND=postgres
+   POSTGRES_HOST=your-dw-instance.region.rds.amazonaws.com
+   POSTGRES_PORT=5432
+   POSTGRES_DB=retail_dw
+   POSTGRES_USER=dw_etl_user
+   POSTGRES_PASSWORD=<managed-secret>
+   POSTGRES_SSLMODE=verify-full
+   POSTGRES_CONNECT_TIMEOUT=15
+   ```
+
+2. **Initialize the Star Schema and BI semantic views on your cloud database:**
+
+   ```powershell
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/01_star_schema_postgres.sql
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/02_bi_views_and_queries.sql
+   ```
+
+3. **Run watermark-driven incremental batch loads:**
+
+   ```powershell
+   # Initial load (dimensions + January sales)
+   retail-dw --backend postgres --sales-file data/operational/sales_2025_01.csv --show-kpis
+
+   # Incremental load (only processes rows newer than dw.etl_watermarks)
+   retail-dw --backend postgres --sales-file data/operational/sales_2025_02.csv --show-kpis
+   ```
+
+   Or run as a hardened non-root container (`Containerfile`) in Cloud Run Jobs, AWS ECS, or Azure Container Apps:
+
+   ```powershell
+   podman build -t retail-dw:latest -f Containerfile .
+   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-dw:latest --backend postgres --show-kpis
+   ```
+
+4. **Publish to Power BI Service:** point your dataset to `dw.vw_sales_bi` over TLS and configure Scheduled Refresh aligned with your incremental load schedule.

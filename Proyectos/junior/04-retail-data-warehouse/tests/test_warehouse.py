@@ -65,3 +65,31 @@ def test_incremental_star_schema_load_and_watermark(tmp_path: Path) -> None:
     with sqlite3.connect(cfg.sqlite_db_path) as conn:
         months = {r[0] for r in conn.execute("SELECT month_name FROM dim_date").fetchall()}
     assert months == {"January", "February"}
+
+
+def test_warehouse_transform_rejects_missing_columns_and_infinity() -> None:
+    import pandas as pd
+    import pytest
+    from retail_dw.transform import prepare_products, validate_sales_facts
+
+    with pytest.raises(ValueError, match="Columnas obligatorias faltantes"):
+        prepare_products(pd.DataFrame([{"product_id": "P-1"}]))
+
+    bad_sales = pd.DataFrame(
+        [
+            {
+                "sale_id": "W-INF",
+                "sale_date": "2025-01-05",
+                "product_id": "P-001",
+                "customer_id": "C-001",
+                "store_id": "S-01",
+                "quantity": "1",
+                "unit_price": "inf",
+                "discount_pct": "0",
+                "updated_at": "2025-01-05T10:00:00Z",
+            }
+        ]
+    )
+    res = validate_sales_facts(bad_sales, {"P-001"}, {"C-001"}, {"S-01"}, {"P-001": 10.0})
+    assert res.valid_df.empty
+    assert "invalid_unit_price" in res.quarantine_df.iloc[0]["rejection_reason"]

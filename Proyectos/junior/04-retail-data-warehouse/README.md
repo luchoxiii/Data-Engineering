@@ -4,6 +4,11 @@
 
 Data Warehouse analítico para ventas minoristas modelado en **Esquema Estrella (Star Schema)** con claves sustitutas (`*_sk`), cargas incrementales controladas por watermark (`etl_watermarks`), enmascaramiento de PII (`SHA-256`), controles **OWASP**, vistas listas para **Power BI** y soporte para **Podman** y **Docker**.
 
+## Tipo de arquitectura
+
+- **Patrón:** **Data Warehouse Dimensional — Esquema Estrella (Kimball Star Schema)** con claves sustitutas (`*_sk`), **cargas incrementales por Watermark** y capa semántica mediante vistas BI (`vw_sales_bi`).
+- **Por qué esta arquitectura:** optimiza consultas OLAP (agregaciones, joins simples de 1 salto entre hechos y dimensiones, KPIs en Power BI) frente a modelos 3NF operacionales, preservando integridad referencial y evitando reprocesar históricos completos en cada corrida.
+
 ## Modelo Dimensional (Diagrama ER)
 
 ```mermaid
@@ -108,12 +113,55 @@ retail-dw --sales-file data/operational/sales_2025_01.csv --sales-file data/oper
 
 ## Conexión con Power BI
 
-1. En Power BI Desktop seleccionar **Obtener datos → PostgreSQL** (`localhost:5432`, base `retail_dw`).
+1. En Power BI Desktop seleccionar **Obtener datos → PostgreSQL** (`localhost:5432` o el host cloud, base `retail_dw`).
 2. Importar la vista desnormalizada `dw.vw_sales_bi` (o las tablas `dw.fact_sales` y `dw.dim_*` manteniendo las relaciones por `*_sk`).
 3. Medidas DAX sugeridas:
    - `Ventas Netas = SUM(vw_sales_bi[net_amount])`
    - `Ticket Promedio = AVERAGE(vw_sales_bi[net_amount])`
    - `Margen % = DIVIDE(SUM(vw_sales_bi[margin_amount]), [Ventas Netas], 0)`
+
+## Despliegue y carga en la nube (PostgreSQL administrado + Power BI Service)
+
+Este Data Warehouse puede desplegarse directamente sobre **AWS RDS for PostgreSQL**, **GCP Cloud SQL** o **Azure Database for PostgreSQL**:
+
+1. **Configurar `.env` apuntando al PostgreSQL administrado con TLS obligatorio:**
+
+   ```env
+   DB_BACKEND=postgres
+   POSTGRES_HOST=tu-instancia-dw.region.rds.amazonaws.com
+   POSTGRES_PORT=5432
+   POSTGRES_DB=retail_dw
+   POSTGRES_USER=dw_etl_user
+   POSTGRES_PASSWORD=<secreto-gestionado>
+   POSTGRES_SSLMODE=verify-full
+   POSTGRES_CONNECT_TIMEOUT=15
+   ```
+
+2. **Crear el esquema estrella y las vistas semánticas en la base cloud:**
+
+   ```powershell
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/01_star_schema_postgres.sql
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/02_bi_views_and_queries.sql
+   ```
+
+3. **Ejecutar cargas incrementales (respetando `dw.etl_watermarks`) hacia la nube:**
+
+   ```powershell
+   # Carga inicial de dimensiones + hechos de enero
+   retail-dw --backend postgres --sales-file data/operational/sales_2025_01.csv --show-kpis
+
+   # Siguiente lote incremental (solo inserta/actualiza registros posteriores al watermark)
+   retail-dw --backend postgres --sales-file data/operational/sales_2025_02.csv --show-kpis
+   ```
+
+   También puede ejecutarse en contenedor no-root (`Containerfile`) desde Cloud Run Jobs, AWS ECS o Azure Container Apps:
+
+   ```powershell
+   podman build -t retail-dw:latest -f Containerfile .
+   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-dw:latest --backend postgres --show-kpis
+   ```
+
+4. **Publicar en Power BI Service:** conectar contra `dw.vw_sales_bi` con TLS habilitado y programar actualizaciones automáticas (*Scheduled Refresh*) sincronizadas con la corrida incremental.
 
 ## Pruebas (funcionales + OWASP)
 

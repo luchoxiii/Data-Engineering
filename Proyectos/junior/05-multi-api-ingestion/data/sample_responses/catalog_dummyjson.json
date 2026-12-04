@@ -1,0 +1,22 @@
+{
+  "pages": [
+    {
+      "products": [
+        {"id": 101, "title": "Auriculares Pro", "category": "electronics", "price": 99.99, "stock": 42},
+        {"id": 102, "title": "Teclado Mecanico", "category": "electronics", "price": 125.50, "stock": 18}
+      ],
+      "total": 4,
+      "skip": 0,
+      "limit": 2
+    },
+    {
+      "products": [
+        {"id": 103, "title": "Silla Ergonomica", "category": "furniture", "price": 290.00, "stock": 9},
+        {"id": 104, "title": "Monitor 4K 27", "category": "electronics", "price": 349.00, "stock": 12}
+      ],
+      "total": 4,
+      "skip": 2,
+      "limit": 2
+    }
+  ]
+}
