@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from retail_etl.logger import get_logger
@@ -153,15 +154,15 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
 
     _add_reason(parsed_date.isna(), "invalid_sale_date")
     _add_reason(
-        quantity_num.isna() | (quantity_num <= 0) | (quantity_num % 1 != 0),
+        quantity_num.isna() | ~np.isfinite(quantity_num) | (quantity_num <= 0) | (quantity_num % 1 != 0),
         "invalid_quantity",
     )
     _add_reason(
-        unit_price_num.isna() | (unit_price_num <= 0),
+        unit_price_num.isna() | ~np.isfinite(unit_price_num) | (unit_price_num <= 0),
         "invalid_unit_price",
     )
     _add_reason(
-        discount_num.isna() | (discount_num < 0) | (discount_num > 100),
+        discount_num.isna() | ~np.isfinite(discount_num) | (discount_num < 0) | (discount_num > 100),
         "invalid_discount_pct",
     )
 
@@ -213,9 +214,14 @@ def save_quarantine(
     """Guarda los registros rechazados en CSV para auditoría y reprocesamiento."""
     if quarantine_df.empty:
         return None
+    if not run_id or any(ch in run_id for ch in ("/", "\\", "..", "\x00")):
+        raise ValueError(f"run_id inválido o inseguro (CWE-22): '{run_id}'")
 
-    quarantine_dir.mkdir(parents=True, exist_ok=True)
-    output_path = quarantine_dir / f"quarantine_{run_id}.csv"
+    root = quarantine_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    output_path = (root / f"quarantine_{run_id}.csv").resolve()
+    if not output_path.is_relative_to(root):
+        raise ValueError(f"Ruta de cuarentena fuera de directorio permitido: '{run_id}'")
     safe_df = quarantine_df.copy()
     for col in safe_df.columns:
         safe_df[col] = safe_df[col].map(sanitize_csv_value)

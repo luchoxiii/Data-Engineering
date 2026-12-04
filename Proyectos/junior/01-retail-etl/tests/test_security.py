@@ -77,6 +77,9 @@ def test_owasp_a03_csv_formula_injection_sanitized(tmp_path: Path) -> None:
     content = out.read_text(encoding="utf-8")
     assert "'=1+1" in content
 
+    with pytest.raises(ValueError, match="run_id inválido"):
+        save_quarantine(quarantine_df, tmp_path, run_id="../../evil")
+
 
 def test_owasp_a04_rejects_oversized_file_and_oversized_fields(tmp_path: Path) -> None:
     """CWE-400: protege contra archivos excesivos y campos más largos que VARCHAR."""

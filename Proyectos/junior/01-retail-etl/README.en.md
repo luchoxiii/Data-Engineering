@@ -4,6 +4,11 @@
 
 Modular, idempotent ETL pipeline that ingests one or more retail sales CSV files, enforces data quality rules, exports invalid rows to a sanitized quarantine CSV, and loads clean records into **PostgreSQL** with execution audit metrics. Hardened to **OWASP** standards and compatible with both **Podman** and **Docker**.
 
+## Architecture Pattern
+
+- **Pattern:** **Classic Batch ETL (Extract → Transform → Load)** with modular separation of concerns, **Dead-Letter Quarantine**, and **Idempotent UPSERT** loading.
+- **Why this pattern:** best suited for small-to-medium CSV batches requiring strict pre-load schema/quality validation, zero-duplicate re-runs, and auditability (`retail.etl_runs`).
+
 ## Architecture & Data Flow
 
 ```mermaid
@@ -52,6 +57,55 @@ retail-etl --dry-run
 podman compose up -d          # or: docker compose up -d
 retail-etl
 ```
+
+> **Local port tip:** if a native PostgreSQL service already occupies `localhost:5432`, set `POSTGRES_PORT=5433` in `.env` before running `podman compose` / `docker compose`.
+
+## Cloud Deployment & Data Loading (Managed PostgreSQL)
+
+This pipeline is cloud-agnostic and loads directly into **AWS RDS for PostgreSQL**, **GCP Cloud SQL for PostgreSQL**, or **Azure Database for PostgreSQL**:
+
+1. **Configure `.env` (or your cloud Secret Manager) with TLS enforced:**
+
+   ```env
+   POSTGRES_HOST=your-instance.region.rds.amazonaws.com
+   POSTGRES_PORT=5432
+   POSTGRES_DB=retail_db
+   POSTGRES_USER=retail_etl_user
+   POSTGRES_PASSWORD=<managed-secret>
+   POSTGRES_SSLMODE=verify-full
+   POSTGRES_CONNECT_TIMEOUT=15
+   ```
+
+   *(Use `POSTGRES_SSLMODE=require` if a custom CA bundle is not mounted on the runner.)*
+
+2. **Initialize the schema in your cloud PostgreSQL instance** (optional — `retail-etl` also applies `sql/01_schema.sql` idempotently):
+
+   ```powershell
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/01_schema.sql
+   ```
+
+3. **Load CSV batches into cloud PostgreSQL** (via CLI, ECS Task, Cloud Run Job, or Azure Container Apps):
+
+   ```powershell
+   # Load all CSVs from data/raw/
+   retail-etl
+
+   # Or load a single batch idempotently (UPSERT)
+   retail-etl --input data/raw/sales_2025_02.csv
+   ```
+
+   Or via hardened non-root container (`Containerfile`):
+
+   ```powershell
+   podman build -t retail-etl:latest -f Containerfile .
+   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-etl:latest
+   ```
+
+4. **Verify run audit (`retail.etl_runs`) and analytical queries:**
+
+   ```powershell
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/02_analytics_queries.sql
+   ```
 
 ### Run analytical queries
 

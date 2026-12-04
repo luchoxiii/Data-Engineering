@@ -11,6 +11,7 @@ from pathlib import Path
 from retail_etl.config import PipelineConfig, load_config
 from retail_etl.extract import extract_csv_files
 from retail_etl.load import (
+    LoadError,
     RunMetrics,
     connect_with_retries,
     ensure_schema,
@@ -39,6 +40,11 @@ def run_pipeline(
 
     conn = None
     try:
+        if not dry_run and not config.db.password:
+            raise LoadError(
+                "POSTGRES_PASSWORD no está configurado. Definilo en `.env` o variables de entorno."
+            )
+
         raw_df, files = extract_csv_files(source, max_file_size_mb=config.max_input_file_mb)
         metrics.files_processed = len(files)
         metrics.rows_read = len(raw_df)
@@ -129,8 +135,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    config = load_config()
+    logger = get_logger("retail_etl.pipeline")
     try:
+        config = load_config()
         run_pipeline(
             config=config,
             input_path=args.input,
@@ -138,7 +145,8 @@ def main(argv: list[str] | None = None) -> int:
             skip_schema_init=args.skip_schema_init,
         )
         return 0
-    except Exception:
+    except Exception as exc:
+        logger.error("Fallo en CLI retail-etl: %s: %s", type(exc).__name__, exc)
         return 1
 
 

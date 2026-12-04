@@ -4,6 +4,11 @@
 
 Pipeline ETL modular e idempotente que ingiere uno o varios archivos CSV de ventas minoristas, aplica reglas de calidad de datos, separa registros inválidos en cuarentena y carga los datos limpios en **PostgreSQL** con auditoría de ejecuciones.
 
+## Tipo de arquitectura
+
+- **Patrón:** **Batch ETL Clásico (Extract → Transform → Load)** modular por capas con **Dead-Letter / Cuarentena** y carga idempotente (**UPSERT**).
+- **Por qué esta arquitectura:** ideal para archivos CSV pequeños a medianos con reglas de calidad estrictas antes de escribir en una base relacional OLTP/analítica, garantizando reproducibilidad sin duplicados y trazabilidad de ejecuciones (`retail.etl_runs`).
+
 ## Arquitectura y flujo de datos
 
 ```mermaid
@@ -103,16 +108,15 @@ flowchart LR
    podman compose up -d
    ```
 
-   **Opción C — Podman directo (sin compose):**
+   **Opción C — Podman directo (sin compose, endurecido OWASP A05):**
 
    ```powershell
    podman volume create retail_etl_pgdata
    podman run -d `
      --name retail_etl_postgres `
-     -e POSTGRES_DB=retail_db `
-     -e POSTGRES_USER=retail_user `
-     -e POSTGRES_PASSWORD=change_me_local_only `
-     -p 5432:5432 `
+     --security-opt=no-new-privileges `
+     --env-file .env `
+     -p 127.0.0.1:5432:5432 `
      -v retail_etl_pgdata:/var/lib/postgresql/data `
      -v "${PWD}/sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro" `
      docker.io/library/postgres:16-alpine
@@ -159,6 +163,55 @@ python -m retail_etl.pipeline --dry-run
 ```powershell
 python -m retail_etl.pipeline --input data/raw/sales_2025_01.csv
 ```
+
+> **Nota de puerto local:** si ya tenés un servicio PostgreSQL nativo ocupando `localhost:5432`, cambiá `POSTGRES_PORT=5433` en `.env` al usar `docker compose` / `podman compose`.
+
+## Despliegue y carga en la nube (PostgreSQL administrado)
+
+Este pipeline es agnóstico de proveedor y puede cargar directamente en **AWS RDS for PostgreSQL**, **GCP Cloud SQL for PostgreSQL** o **Azure Database for PostgreSQL**:
+
+1. **Configurar variables de entorno con TLS obligatorio en `.env` (o Secret Manager / Key Vault):**
+
+   ```env
+   POSTGRES_HOST=tu-instancia.region.rds.amazonaws.com
+   POSTGRES_PORT=5432
+   POSTGRES_DB=retail_db
+   POSTGRES_USER=retail_etl_user
+   POSTGRES_PASSWORD=<secreto-gestionado>
+   POSTGRES_SSLMODE=verify-full
+   POSTGRES_CONNECT_TIMEOUT=15
+   ```
+
+   *(Usar `POSTGRES_SSLMODE=require` si el proveedor no requiere certificado CA customizado en el cliente.)*
+
+2. **Inicializar el esquema y las tablas en la base cloud** (opcional, `retail-etl` también ejecuta `sql/01_schema.sql` de forma idempotente):
+
+   ```powershell
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/01_schema.sql
+   ```
+
+3. **Cargar los archivos CSV en la nube** (desde CLI local, VM, Cloud Run Job, AWS ECS Task o Azure Container Apps):
+
+   ```powershell
+   # Cargar todos los CSV presentes en data/raw/
+   retail-etl
+
+   # O cargar un archivo específico con UPSERT idempotente
+   retail-etl --input data/raw/sales_2025_02.csv
+   ```
+
+   Con contenedor endurecido (`Containerfile`):
+
+   ```powershell
+   podman build -t retail-etl:latest -f Containerfile .
+   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-etl:latest
+   ```
+
+4. **Verificar auditoría de carga y métricas analíticas:**
+
+   ```powershell
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/02_analytics_queries.sql
+   ```
 
 ## Consultas analíticas de ejemplo
 

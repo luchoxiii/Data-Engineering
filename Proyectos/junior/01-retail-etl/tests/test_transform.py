@@ -87,3 +87,27 @@ def test_transform_rejects_case_insensitive_null_sentinels() -> None:
     reason = result.quarantine_df.iloc[0]["rejection_reason"]
     assert "missing_customer_id" in reason
     assert "missing_product_name" in reason
+
+
+def test_transform_rejects_infinity_numeric_values() -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "transaction_id": "TX-INF",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-01",
+                "product_name": "Producto",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "inf",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            }
+        ]
+    )
+    result = transform_sales(df)
+    assert result.valid_df.empty
+    assert "invalid_unit_price" in result.quarantine_df.iloc[0]["rejection_reason"]

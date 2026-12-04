@@ -1,0 +1,7 @@
+transaction_id,sale_date,store_id,customer_id,product_id,product_name,category,quantity,unit_price,discount_pct,payment_method,source_file,rejection_reason
+TX-2025-0007,fecha-invalida,STR-02,CUST-107,PROD-02,Teclado Mecanico RGB,Electronica,1,120.00,0,efectivo,sales_2025_01.csv,invalid_sale_date
+TX-2025-0008,2025-01-12,STR-01,,PROD-03,Mouse Inalambrico Ergonomico,Electronica,2,45.50,0,tarjeta_debito,sales_2025_01.csv,missing_customer_id
+TX-2025-0009,2025-01-14,STR-03,CUST-109,PROD-07,Lampara LED Escritorio,Hogar,-2,35.00,0,efectivo,sales_2025_01.csv,invalid_quantity
+TX-2025-0012,2025-01-20,STR-03,CUST-112,PROD-10,Mochila Notebook 16,Accesorios,1,0.00,0,efectivo,sales_2025_01.csv,invalid_unit_price
+,2025-01-22,STR-01,CUST-113,PROD-01,Auriculares Bluetooth Pro,Electronica,1,89.99,0,tarjeta_credito,sales_2025_01.csv,missing_transaction_id
+TX-2025-0014,2025-01-25,STR-02,CUST-114,PROD-07,Lampara LED Escritorio,hogar,4,35.00,120,efectivo,sales_2025_01.csv,invalid_discount_pct
