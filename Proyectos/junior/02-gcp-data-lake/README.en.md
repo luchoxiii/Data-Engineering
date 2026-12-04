@@ -6,6 +6,11 @@ Reproducible **Google Cloud Platform** Data Lake that lands original CSV and JSO
 
 Includes `STORAGE_MODE=local` to emulate bucket zones locally at zero cost, plus **Podman/Docker** and **OWASP** security controls.
 
+## Architecture Pattern
+
+- **Pattern:** **Multi-Zone Data Lake (Raw / Processed) + Serverless Lake-to-Warehouse (ELT on GCP)**.
+- **Why this pattern:** decouples low-cost immutable Object Storage (Cloud Storage `raw/` + Hive-partitioned Parquet in `processed/`) from serverless analytics in BigQuery (external + partitioned/clustered native tables), minimizing scan cost while preserving raw lineage.
+
 ## Architecture & Data Flow
 
 ```mermaid
@@ -41,13 +46,50 @@ Copy-Item .env.example .env
 gcp-datalake --storage-mode local
 ```
 
-### Google Cloud mode (GCS + BigQuery)
+## Cloud Deployment & Data Loading (GCP: GCS + BigQuery)
 
-```powershell
-.\scripts\setup_gcp.ps1 -ProjectId "your-gcp-project" -BucketName "your-unique-bucket"
-gcloud auth application-default login
-gcp-datalake --storage-mode gcs
-```
+1. **Provision GCP resources** (GCS bucket with public-access prevention, BigQuery dataset, and least-privilege Service Account):
+
+   ```powershell
+   gcloud auth login
+   .\scripts\setup_gcp.ps1 -ProjectId "your-gcp-project" -BucketName "your-unique-bucket"
+   ```
+
+   *(On Linux/macOS: `./scripts/setup_gcp.sh your-gcp-project your-unique-bucket`)*
+
+2. **Authenticate using Application Default Credentials (ADC)** (preferred over downloadable JSON keys):
+
+   ```powershell
+   gcloud auth application-default login
+   gcloud config set project "your-gcp-project"
+   ```
+
+3. **Configure `.env` for GCP:**
+
+   ```env
+   STORAGE_MODE=gcs
+   GCP_PROJECT_ID=your-gcp-project
+   GCS_BUCKET_NAME=your-unique-bucket
+   BQ_DATASET=retail_datalake
+   BQ_LOCATION=US
+   ```
+
+4. **Upload raw files, write Hive-partitioned Parquet, and load into BigQuery:**
+
+   `gcp-datalake` uploads `data/source/*.{csv,json}` to `gs://<GCS_BUCKET_NAME>/raw/orders/ingestion_date=YYYY-MM-DD/`, converts valid rows to Snappy Parquet under `processed/orders/`, and refreshes both `orders_external` (Hive-partitioned) and `orders_processed` (partitioned/clustered native table):
+
+   ```powershell
+   gcp-datalake --storage-mode gcs --ingestion-date 2025-02-28
+   ```
+
+   *(Optional manual raw upload: `gcloud storage cp data/source/* gs://your-unique-bucket/raw/orders/ingestion_date=2025-02-28/`.)*
+
+5. **Verify GCS partitions and run BigQuery analytics:**
+
+   ```powershell
+   gcloud storage ls -r "gs://your-unique-bucket/processed/orders/"
+   Get-Content sql/02_analytics_queries.sql | bq query --use_legacy_sql=false --project_id="your-gcp-project"
+   ```
 
 ### Container execution (Podman or Docker)
 

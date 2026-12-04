@@ -81,3 +81,15 @@ def test_transform_handles_empty_json_and_null_sentinels(tmp_path: Path) -> None
     reason = result.quarantine_df.iloc[0]["rejection_reason"]
     assert "missing_customer_id" in reason
     assert "missing_product_name" in reason
+
+
+def test_transform_rejects_infinity_unit_price(tmp_path: Path) -> None:
+    storage = LocalStorageBackend(tmp_path / "lake")
+    storage.upload_bytes(
+        "raw/orders/ingestion_date=2025-03-01/inf.csv",
+        b"order_id,order_date,customer_id,product_id,product_name,category,channel,quantity,unit_price,currency\n"
+        b"ORD-INF,2025-03-01,C-1,SKU-1,Prod,home,web,1,inf,USD\n",
+    )
+    result = transform_raw_to_parquet(storage)
+    assert result.rows_valid == 0
+    assert "invalid_unit_price" in result.quarantine_df.iloc[0]["rejection_reason"]

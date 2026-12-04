@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -92,6 +93,8 @@ def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
     suffix = Path(key).suffix.lower()
 
     if suffix == ".csv":
+        if not raw_bytes.strip():
+            return pd.DataFrame(columns=[*REQUIRED_COLUMNS, "source_format", "source_file"])
         df = pd.read_csv(
             io.BytesIO(raw_bytes),
             dtype=str,
@@ -116,7 +119,12 @@ def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
     else:
         raise ValueError(f"Extensión no soportada en zona raw: {key}")
 
-    df.columns = [c.strip().lower() for c in df.columns]
+    normalized = [c.strip().lower() for c in df.columns]
+    seen: set[str] = set()
+    dups = sorted({c for c in normalized if c in seen or seen.add(c)})
+    if dups:
+        raise ValueError(f"Columnas duplicadas tras normalizar en '{key}': {dups}")
+    df.columns = normalized
     missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
     if missing:
         raise ValueError(f"El objeto '{key}' no contiene columnas obligatorias: {missing}")
@@ -181,10 +189,13 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     )
     _add_reason(parsed_date.isna(), "invalid_order_date")
     _add_reason(
-        quantity_num.isna() | (quantity_num <= 0) | (quantity_num % 1 != 0),
+        quantity_num.isna() | ~np.isfinite(quantity_num) | (quantity_num <= 0) | (quantity_num % 1 != 0),
         "invalid_quantity",
     )
-    _add_reason(unit_price_num.isna() | (unit_price_num <= 0), "invalid_unit_price")
+    _add_reason(
+        unit_price_num.isna() | ~np.isfinite(unit_price_num) | (unit_price_num <= 0),
+        "invalid_unit_price",
+    )
 
     invalid_mask = reasons != ""
     quarantine_df = raw_df.loc[invalid_mask].copy()
@@ -284,8 +295,13 @@ def save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: s
     """Exporta registros rechazados a CSV local sanitizado contra CSV Formula Injection."""
     if quarantine_df.empty:
         return None
-    quarantine_dir.mkdir(parents=True, exist_ok=True)
-    path = quarantine_dir / f"quarantine_{run_id}.csv"
+    if not run_id or any(ch in run_id for ch in ("/", "\\", "..", "\x00")):
+        raise ValueError(f"run_id inválido o inseguro (CWE-22): '{run_id}'")
+    root = quarantine_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    path = (root / f"quarantine_{run_id}.csv").resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Ruta de cuarentena fuera de directorio permitido: '{run_id}'")
     safe_df = quarantine_df.copy()
     for col in safe_df.columns:
         safe_df[col] = safe_df[col].map(sanitize_csv_value)

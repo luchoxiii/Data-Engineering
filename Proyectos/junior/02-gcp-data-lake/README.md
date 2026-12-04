@@ -6,6 +6,11 @@ Data Lake reproducible en **Google Cloud Platform** que organiza archivos origin
 
 Incluye un modo `STORAGE_MODE=local` que replica la estructura del bucket en disco para desarrollar y probar el pipeline completo sin costos ni credenciales de GCP.
 
+## Tipo de arquitectura
+
+- **Patrón:** **Data Lake Multi-Zona (Raw / Processed) + Lake-to-Warehouse (ELT Serverless en GCP)**.
+- **Por qué esta arquitectura:** desacopla el almacenamiento barato e inmutable en Object Storage (Cloud Storage `raw/` + `processed/` en Parquet particionado estilo Hive) del cómputo analítico serverless en BigQuery (tablas externas y nativas particionadas/clusterizadas), reduciendo costos de escaneo y manteniendo trazabilidad de archivos crudos.
+
 ## Arquitectura y flujo de datos
 
 ```mermaid
@@ -84,31 +89,55 @@ gcp-datalake
 
 Esto ingesta `data/source/orders_2025_01.csv` y `data/source/orders_2025_02.json` en `data/lake/raw/`, genera los archivos Parquet particionados en `data/lake/processed/` y exporta las filas inválidas a `data/quarantine/`.
 
-## Ejecución en Google Cloud Platform (GCS + BigQuery)
+## Despliegue y carga en la nube (Google Cloud Platform: GCS + BigQuery)
 
-1. Aprovisionar el bucket, dataset y Service Account de privilegios mínimos:
+1. **Aprovisionar recursos en GCP** (bucket Cloud Storage con prevención de acceso público, dataset de BigQuery y Service Account de privilegios mínimos):
 
    ```powershell
+   gcloud auth login
    .\scripts\setup_gcp.ps1 -ProjectId "tu-proyecto-gcp" -BucketName "tu-bucket-unico-datalake"
    ```
 
    *(En Linux/macOS: `./scripts/setup_gcp.sh tu-proyecto-gcp tu-bucket-unico-datalake`)*
 
-2. Autenticarse localmente con Application Default Credentials (recomendado en lugar de exportar claves JSON):
+2. **Autenticarse con Application Default Credentials (ADC)** (evitando exportar archivos JSON de Service Account):
 
    ```powershell
    gcloud auth application-default login
+   gcloud config set project "tu-proyecto-gcp"
    ```
 
-3. Actualizar `.env` con `STORAGE_MODE=gcs`, `GCP_PROJECT_ID` y `GCS_BUCKET_NAME`.
+3. **Configurar `.env` para el entorno cloud:**
 
-4. Ejecutar el pipeline completo:
+   ```env
+   STORAGE_MODE=gcs
+   GCP_PROJECT_ID=tu-proyecto-gcp
+   GCS_BUCKET_NAME=tu-bucket-unico-datalake
+   BQ_DATASET=retail_datalake
+   BQ_LOCATION=US
+   ```
+
+4. **Cargar archivos fuente, convertir a Parquet particionado y cargar en BigQuery:**
+
+   El comando `gcp-datalake` sube automáticamente `data/source/*.{csv,json}` a `gs://<GCS_BUCKET_NAME>/raw/orders/ingestion_date=YYYY-MM-DD/`, genera los Parquet Snappy particionados por Hive en `processed/orders/` y actualiza tanto la tabla externa (`orders_external`) como la tabla nativa particionada (`orders_processed`) en BigQuery:
 
    ```powershell
-   gcp-datalake --storage-mode gcs
+   gcp-datalake --storage-mode gcs --ingestion-date 2025-02-28
    ```
 
-5. Ejecutar consultas analíticas en BigQuery usando `sql/02_analytics_queries.sql`.
+   *(Opcional: si preferís subir archivos manualmente a la zona `raw/` antes de procesar, podés usar `gcloud storage cp data/source/* gs://tu-bucket-unico-datalake/raw/orders/ingestion_date=2025-02-28/`.)*
+
+5. **Verificar archivos en Cloud Storage y consultar en BigQuery:**
+
+   ```powershell
+   # Inspeccionar particiones Hive generadas en GCS
+   gcloud storage ls -r "gs://tu-bucket-unico-datalake/processed/orders/"
+
+   # Ejecutar consultas analíticas en BigQuery
+   Get-Content sql/02_analytics_queries.sql | bq query --use_legacy_sql=false --project_id="tu-proyecto-gcp"
+   ```
+
+   *(Si necesitás recrear los DDL manualmente desde BigQuery Console, reemplazá `<PROJECT_ID>` y `<GCS_BUCKET_NAME>` en `sql/01_bigquery_tables.sql`.)*
 
 ## Ejecución en contenedor (Podman o Docker)
 

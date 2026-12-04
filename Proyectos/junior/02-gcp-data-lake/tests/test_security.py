@@ -76,6 +76,9 @@ def test_owasp_a03_csv_formula_injection_sanitized(tmp_path: Path) -> None:
     assert out is not None
     assert "'=cmd" in out.read_text(encoding="utf-8")
 
+    with pytest.raises(ValueError, match="run_id inválido"):
+        save_quarantine(q_df, tmp_path, run_id="../../evil")
+
 
 def test_owasp_a03_validates_gcp_identifiers() -> None:
     """CWE-20: rechaza identificadores GCP/BigQuery malformados o con caracteres de inyección."""

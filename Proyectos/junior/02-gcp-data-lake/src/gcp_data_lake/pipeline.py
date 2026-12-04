@@ -140,10 +140,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    config = load_config()
-    if args.storage_mode:
-        config = replace(config, storage_mode=args.storage_mode)
+    logger = get_logger("gcp_data_lake.pipeline")
     try:
+        config = load_config()
+        if args.storage_mode:
+            config = replace(config, storage_mode=args.storage_mode)
+        configure_logging(config.log_level)
         run_pipeline(
             config=config,
             source_path=args.source,
@@ -151,7 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             skip_bigquery=args.skip_bigquery,
         )
         return 0
-    except Exception:
+    except Exception as exc:
+        logger.error("Error ejecutando el pipeline del Data Lake: %s: %s", type(exc).__name__, exc)
         return 1
 
 
