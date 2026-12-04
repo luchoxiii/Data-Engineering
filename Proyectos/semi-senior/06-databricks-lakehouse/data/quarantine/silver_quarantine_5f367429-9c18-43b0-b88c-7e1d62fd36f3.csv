@@ -1,0 +1,3 @@
+order_id,order_date,customer_id,customer_email,product_id,category,channel,region,quantity,unit_price,discount_pct,status,_source_file,_batch_id,_ingested_at,rejection_reason
+LK-2025-0005,fecha-mala,CUST-04,1e13ef744744...,SKU-201,home,web,Cuyo,1,240.00,0,COMPLETED,retail_orders_batch_1.csv,5f367429-9c18-43b0-b88c-7e1d62fd36f3,2026-12-03T01:20:19.052366+00:00,invalid_order_date
+LK-2025-0006,2025-01-24,CUST-05,ee16020cad2e...,SKU-301,sports,mobile,AMBA,-2,85.00,0,COMPLETED,retail_orders_batch_1.csv,5f367429-9c18-43b0-b88c-7e1d62fd36f3,2026-12-03T01:20:19.052366+00:00,invalid_quantity
