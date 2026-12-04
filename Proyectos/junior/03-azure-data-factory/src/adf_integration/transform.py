@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from adf_integration.logger import get_logger
@@ -42,14 +43,15 @@ class TransformResult:
 
 
 def sanitize_csv_value(value: object) -> object:
-    """Neutraliza CSV Formula Injection (OWASP CWE-1236) al exportar cuarentena."""
+    """Neutraliza CSV Formula Injection (OWASP CWE-1236), incluso con espacios previos."""
     if pd.isna(value):
         return value
     text = str(value)
-    if text and text[0] in FORMULA_PREFIXES:
-        if text[0] == "-":
+    stripped = text.lstrip(" ")
+    if stripped and stripped[0] in FORMULA_PREFIXES:
+        if stripped[0] == "-":
             try:
-                float(text)
+                float(stripped)
                 return text
             except ValueError:
                 pass
@@ -69,7 +71,12 @@ def transform_sales_csv(
 ) -> TransformResult:
     """Lee el CSV desde ADLS raw, valida reglas de calidad y deduplica por sale_id."""
     raw_df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=True)
-    raw_df.columns = [c.strip().lower() for c in raw_df.columns]
+    normalized = [c.strip().lower() for c in raw_df.columns]
+    seen: set[str] = set()
+    dups = sorted({c for c in normalized if c in seen or seen.add(c)})
+    if dups:
+        raise ValueError(f"Columnas duplicadas tras normalizar en '{csv_path.name}': {dups}")
+    raw_df.columns = normalized
 
     missing = [col for col in REQUIRED_COLUMNS if col not in raw_df.columns]
     if missing:
@@ -104,8 +111,8 @@ def transform_sales_csv(
         _add_reason(df[col].str.len().fillna(0) > MAX_FIELD_LENGTHS[col], f"too_long_{col}")
 
     _add_reason(parsed_date.isna(), "invalid_sale_date")
-    _add_reason(qty.isna() | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
-    _add_reason(price.isna() | (price <= 0), "invalid_unit_price")
+    _add_reason(qty.isna() | ~np.isfinite(qty) | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
+    _add_reason(price.isna() | ~np.isfinite(price) | (price <= 0), "invalid_unit_price")
 
     invalid_mask = reasons != ""
     quarantine_df = raw_df.loc[invalid_mask].copy()
@@ -142,8 +149,13 @@ def transform_sales_csv(
 def save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
     if quarantine_df.empty:
         return None
-    quarantine_dir.mkdir(parents=True, exist_ok=True)
-    out_path = quarantine_dir / f"quarantine_{run_id}.csv"
+    if not run_id or any(ch in run_id for ch in ("/", "\\", "..", "\x00")):
+        raise ValueError(f"run_id inválido o inseguro (CWE-22): '{run_id}'")
+    root = quarantine_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    out_path = (root / f"quarantine_{run_id}.csv").resolve()
+    if not out_path.is_relative_to(root):
+        raise ValueError(f"Ruta de cuarentena fuera de directorio permitido: '{run_id}'")
     safe_df = quarantine_df.copy()
     for col in safe_df.columns:
         safe_df[col] = safe_df[col].map(sanitize_csv_value)

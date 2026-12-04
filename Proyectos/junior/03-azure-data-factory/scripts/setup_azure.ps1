@@ -4,11 +4,11 @@
     OWASP A01/A02 (Managed Identity, TLS 1.2, sin acceso público a blobs).
 #>
 param(
-    [Parameter(Mandatory = $true)][string]$ResourceGroup,
-    [Parameter(Mandatory = $true)][string]$StorageAccount,
-    [Parameter(Mandatory = $true)][string]$DataFactoryName,
-    [Parameter(Mandatory = $true)][string]$KeyVaultName,
-    [string]$Location = "eastus"
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9._()-]{1,90}$')][string]$ResourceGroup,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[a-z0-9]{3,24}$')][string]$StorageAccount,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{1,61}[A-Za-z0-9]$')][string]$DataFactoryName,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]$')][string]$KeyVaultName,
+    [ValidatePattern('^[a-z0-9]{2,30}$')][string]$Location = "eastus"
 )
 
 $ErrorActionPreference = "Stop"

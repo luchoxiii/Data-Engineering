@@ -71,3 +71,32 @@ def test_local_adf_pipeline_records_failed_run(tmp_path: Path) -> None:
         ).fetchone()
     assert status == "FAILED"
     assert "FileNotFoundError" in err
+
+
+def test_azure_execution_mode_refuses_silent_local_fallback(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    azure_cfg = ADFPipelineConfig(
+        execution_mode="azure",
+        azure=cfg.azure,
+        adf_dir=cfg.adf_dir,
+        source_data_dir=cfg.source_data_dir,
+        local_adls_dir=cfg.local_adls_dir,
+        local_sqlite_path=cfg.local_sqlite_path,
+        quarantine_dir=cfg.quarantine_dir,
+    )
+    with pytest.raises(RuntimeError, match="Azure Data Factory Studio"):
+        run_local_adf_pipeline(azure_cfg, processing_date=date(2025, 2, 28))
+
+
+def test_adf_transform_rejects_infinity_price(tmp_path: Path) -> None:
+    from adf_integration.transform import transform_sales_csv
+
+    inf_csv = tmp_path / "inf.csv"
+    inf_csv.write_text(
+        "sale_id,sale_date,region,store_code,product_sku,quantity,unit_price\n"
+        "ADF-INF,2025-02-28,Norte,ST-1,SKU-1,1,inf\n",
+        encoding="utf-8",
+    )
+    res = transform_sales_csv(inf_csv, date(2025, 2, 28), "raw/sales/inf.csv")
+    assert res.valid_df.empty
+    assert "invalid_unit_price" in res.quarantine_df.iloc[0]["rejection_reason"]

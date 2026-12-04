@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 import pandas as pd
 
@@ -81,8 +83,10 @@ class LocalSQLLoader:
         with self._connect() as conn:
             conn.executescript(INIT_SQLITE_DDL)
 
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            yield conn
 
     def load_and_merge(self, valid_df: pd.DataFrame, processing_date: str) -> int:
         """Replica CopyAdlsToSqlStaging + usp_merge_sales_from_staging con SQL parametrizado."""

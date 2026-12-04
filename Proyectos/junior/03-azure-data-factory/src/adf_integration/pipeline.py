@@ -25,6 +25,13 @@ def run_local_adf_pipeline(
     configure_logging(config.log_level)
     logger = get_logger("adf_integration.pipeline")
 
+    if config.execution_mode != "local":
+        raise RuntimeError(
+            "EXECUTION_MODE='azure' se ejecuta en Azure Data Factory Studio o con "
+            "`az datafactory pipeline create-run`. Use `--validate-adf` para validar los JSON "
+            "o `EXECUTION_MODE=local` para la emulación local."
+        )
+
     run_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc).isoformat()
     src_file = source_file or (config.source_data_dir / "sales_daily.csv")
@@ -119,33 +126,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    config = load_config()
-    configure_logging(config.log_level)
     logger = get_logger("adf_integration.pipeline")
-
-    if args.validate_adf:
-        report = validate_adf_directory(config.adf_dir)
-        if not report.is_valid:
-            for err in report.errors:
-                logger.error("Error ADF: %s", err)
-            return 1
-        logger.info(
-            "Artefactos ADF válidos (OWASP OK): linked_services=%d | datasets=%d | pipelines=%d | triggers=%d",
-            len(report.linked_services),
-            len(report.datasets),
-            len(report.pipelines),
-            len(report.triggers),
-        )
-        return 0
-
     try:
+        config = load_config()
+        configure_logging(config.log_level)
+
+        if args.validate_adf:
+            report = validate_adf_directory(config.adf_dir)
+            if not report.is_valid:
+                for err in report.errors:
+                    logger.error("Error ADF: %s", err)
+                return 1
+            logger.info(
+                "Artefactos ADF válidos (OWASP OK): linked_services=%d | datasets=%d | pipelines=%d | triggers=%d",
+                len(report.linked_services),
+                len(report.datasets),
+                len(report.pipelines),
+                len(report.triggers),
+            )
+            return 0
+
         run_local_adf_pipeline(
             config=config,
             processing_date=args.processing_date,
             source_file=args.source_file,
         )
         return 0
-    except Exception:
+    except Exception as exc:
+        logger.error("Fallo en CLI adf-pipeline: %s: %s", type(exc).__name__, exc)
         return 1
 
 

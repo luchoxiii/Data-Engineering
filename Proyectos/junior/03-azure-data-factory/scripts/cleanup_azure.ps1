@@ -3,7 +3,7 @@
     Elimina el Resource Group completo de 03-azure-data-factory para evitar costos.
 #>
 param(
-    [Parameter(Mandatory = $true)][string]$ResourceGroup
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9._()-]{1,90}$')][string]$ResourceGroup
 )
 
 $ErrorActionPreference = "Stop"

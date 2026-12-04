@@ -4,6 +4,11 @@
 
 Pipeline de integración parametrizado con **Azure Data Factory (ADF)**, **Azure Data Lake Storage Gen2 (ADLS Gen2)** y **Azure SQL Database**, diseñado con controles de seguridad **OWASP (Top 10 / ASVS / Container Security)** y soporte completo para desarrollo local con **Podman** o **Docker**.
 
+## Tipo de arquitectura
+
+- **Patrón:** **Integración Orquestada Cloud-Native (ELT Parametrizado: Landing → ADLS Gen2 Raw → SQL Staging → MERGE Curated)**.
+- **Por qué esta arquitectura:** separa el movimiento de datos declarativo/parametrizado (Azure Data Factory) del almacenamiento jerárquico (ADLS Gen2) y la consolidación transaccional (`usp_merge_sales_from_staging` en Azure SQL), permitiendo reprocesar por `processingDate` sin código imperativo acoplado ni credenciales hardcodeadas.
+
 ## Arquitectura y flujo de datos
 
 ```mermaid
@@ -78,19 +83,76 @@ docker build -t adf-pipeline:latest -f Containerfile .
 docker run --rm --env-file .env -v "${PWD}/data:/app/data" adf-pipeline:latest --processing-date 2025-02-28
 ```
 
-## Aprovisionamiento y limpieza en Azure
+## Despliegue y carga en la nube (Microsoft Azure: ADLS Gen2 + ADF + Azure SQL)
 
-```powershell
-# Crear Resource Group, ADLS Gen2 (TLS 1.2), Key Vault (RBAC) y ADF (Managed Identity)
-.\scripts\setup_azure.ps1 `
-  -ResourceGroup "rg-retail-adf-dev" `
-  -StorageAccount "stretailadfdev01" `
-  -DataFactoryName "adf-retail-dev-01" `
-  -KeyVaultName "kv-retail-adf-dev"
+1. **Autenticarse y aprovisionar la infraestructura base endurecida (ADLS Gen2 con TLS 1.2, Key Vault con RBAC y ADF con Managed Identity):**
 
-# Eliminar todos los recursos al finalizar las pruebas
-.\scripts\cleanup_azure.ps1 -ResourceGroup "rg-retail-adf-dev"
-```
+   ```powershell
+   az login
+   .\scripts\setup_azure.ps1 `
+     -ResourceGroup "rg-retail-adf-dev" `
+     -StorageAccount "stretailadfdev01" `
+     -DataFactoryName "adf-retail-dev-01" `
+     -KeyVaultName "kv-retail-adf-dev"
+   ```
+
+2. **Subir el CSV de entrada a ADLS Gen2 (`landing/sales`) usando Entra ID (sin account keys):**
+
+   ```powershell
+   az storage fs directory create `
+     --name "landing/sales" `
+     --file-system datalake `
+     --account-name "stretailadfdev01" `
+     --auth-mode login
+
+   az storage fs file upload `
+     --source "data/source/sales_2025_02_28.csv" `
+     --path "landing/sales/sales_2025_02_28.csv" `
+     --file-system datalake `
+     --account-name "stretailadfdev01" `
+     --auth-mode login `
+     --overwrite
+   ```
+
+3. **Inicializar el esquema en Azure SQL Database y otorgar permisos a la Managed Identity de ADF:**
+
+   ```powershell
+   sqlcmd -S "sql-retail-adf-dev.database.windows.net" -d "sqldb-retail-dw" `
+     --authentication-method=ActiveDirectoryDefault `
+     -i sql/01_schema_azure_sql.sql
+   ```
+
+   Luego habilitar la identidad administrada de ADF dentro de `sqldb-retail-dw`:
+
+   ```sql
+   CREATE USER [adf-retail-dev-01] FROM EXTERNAL PROVIDER;
+   ALTER ROLE db_datareader ADD MEMBER [adf-retail-dev-01];
+   ALTER ROLE db_datawriter ADD MEMBER [adf-retail-dev-01];
+   GRANT EXECUTE ON SCHEMA::adf TO [adf-retail-dev-01];
+   ```
+
+4. **Validar e importar los artefactos declarativos (`adf/`) en Azure Data Factory:**
+
+   - Ejecutar `adf-pipeline --validate-adf` antes de publicar para verificar integridad de referencias, TLS y ausencia de secretos.
+   - Conectar **ADF Studio → Manage → Git configuration** apuntando a este repositorio (o importar los JSON de `adf/linked_services/`, `adf/datasets/`, `adf/pipelines/` y `adf/triggers/` actualizando los placeholders `<STORAGE_ACCOUNT>`, `<KEY_VAULT>` y `<SQL_SERVER>`), y hacer clic en **Publish**.
+
+5. **Disparar una corrida parametrizada de carga y monitorear:**
+
+   ```powershell
+   az datafactory pipeline create-run `
+     --resource-group "rg-retail-adf-dev" `
+     --factory-name "adf-retail-dev-01" `
+     --name "pl_ingest_sales_to_sql" `
+     --parameters targetContainer=datalake sourceFolderPath=landing/sales sourceFileName=sales_2025_02_28.csv processingDate=2025-02-28
+   ```
+
+   Verificar los resultados en `adf.sales_curated` y `adf.pipeline_runs` ejecutando `sql/02_analytics_queries.sql` en Azure SQL.
+
+6. **Limpieza total al terminar las pruebas:**
+
+   ```powershell
+   .\scripts\cleanup_azure.ps1 -ResourceGroup "rg-retail-adf-dev"
+   ```
 
 ## Pruebas (funcionales + suite OWASP)
 

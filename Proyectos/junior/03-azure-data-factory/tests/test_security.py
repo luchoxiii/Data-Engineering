@@ -71,6 +71,7 @@ def test_owasp_a02_adf_validator_blocks_hardcoded_secrets_and_weak_tls(tmp_path:
 def test_owasp_a03_csv_formula_injection_sanitized(tmp_path: Path) -> None:
     """CWE-1236: neutraliza fórmulas ejecutables en Excel al exportar cuarentena."""
     assert sanitize_csv_value("=cmd|'/C calc'!A0").startswith("'=")
+    assert sanitize_csv_value("  +1+1") == "'  +1+1"
     assert sanitize_csv_value("+SUM(1,2)") == "'+SUM(1,2)"
     assert sanitize_csv_value("-5") == "-5"
 
@@ -78,6 +79,9 @@ def test_owasp_a03_csv_formula_injection_sanitized(tmp_path: Path) -> None:
     out = save_quarantine(q_df, tmp_path, run_id="sec-test")
     assert out is not None
     assert "'=1+1" in out.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="run_id inválido"):
+        save_quarantine(q_df, tmp_path, run_id="../escape")
 
 
 def test_owasp_a03_validates_azure_identifiers() -> None:

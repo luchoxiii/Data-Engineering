@@ -4,6 +4,11 @@
 
 Parameterized data integration pipeline using **Azure Data Factory (ADF)**, **Azure Data Lake Storage Gen2 (ADLS Gen2)**, and **Azure SQL Database**, built with **OWASP** security controls (Managed Identity, Key Vault, TLS 1.2, automated ADF secret/TLS validator) and local emulation compatible with **Podman** and **Docker** (Azurite).
 
+## Architecture Pattern
+
+- **Pattern:** **Cloud-Native Orchestrated Integration (Parameterized ELT: Landing → ADLS Gen2 Raw → SQL Staging → MERGE Curated)**.
+- **Why this pattern:** decouples declarative parameterized data movement (Azure Data Factory) from hierarchical Data Lake storage (ADLS Gen2) and transactional SQL consolidation (`MERGE`), enabling date-based reprocessing with Managed Identity and zero hardcoded secrets.
+
 ## Architecture & Data Flow
 
 ```mermaid
@@ -51,3 +56,65 @@ podman compose up -d          # or: docker compose up -d
 # Run test suite (functional + OWASP)
 pytest -v
 ```
+
+## Cloud Deployment & Data Loading (Microsoft Azure: ADLS Gen2 + ADF + Azure SQL)
+
+1. **Authenticate and provision hardened Azure infrastructure (ADLS Gen2 TLS 1.2, RBAC Key Vault, ADF with System-Assigned Managed Identity):**
+
+   ```powershell
+   az login
+   .\scripts\setup_azure.ps1 `
+     -ResourceGroup "rg-retail-adf-dev" `
+     -StorageAccount "stretailadfdev01" `
+     -DataFactoryName "adf-retail-dev-01" `
+     -KeyVaultName "kv-retail-adf-dev"
+   ```
+
+2. **Upload landing CSVs to ADLS Gen2 (`landing/sales`) using Entra ID (`--auth-mode login`):**
+
+   ```powershell
+   az storage fs directory create `
+     --name "landing/sales" `
+     --file-system datalake `
+     --account-name "stretailadfdev01" `
+     --auth-mode login
+
+   az storage fs file upload `
+     --source "data/source/sales_2025_02_28.csv" `
+     --path "landing/sales/sales_2025_02_28.csv" `
+     --file-system datalake `
+     --account-name "stretailadfdev01" `
+     --auth-mode login `
+     --overwrite
+   ```
+
+3. **Initialize Azure SQL Database schema and grant least-privilege access to ADF's Managed Identity:**
+
+   ```powershell
+   sqlcmd -S "sql-retail-adf-dev.database.windows.net" -d "sqldb-retail-dw" `
+     --authentication-method=ActiveDirectoryDefault `
+     -i sql/01_schema_azure_sql.sql
+   ```
+
+   ```sql
+   CREATE USER [adf-retail-dev-01] FROM EXTERNAL PROVIDER;
+   ALTER ROLE db_datareader ADD MEMBER [adf-retail-dev-01];
+   ALTER ROLE db_datawriter ADD MEMBER [adf-retail-dev-01];
+   GRANT EXECUTE ON SCHEMA::adf TO [adf-retail-dev-01];
+   ```
+
+4. **Validate and deploy declarative ADF artifacts (`adf/`):**
+   Run `adf-pipeline --validate-adf`, connect **ADF Studio → Manage → Git configuration** (or deploy `adf/linked_services/`, `adf/datasets/`, `adf/pipelines/`, `adf/triggers/` with your resource names), and **Publish**.
+
+5. **Trigger a parameterized pipeline run and clean up afterwards:**
+
+   ```powershell
+   az datafactory pipeline create-run `
+     --resource-group "rg-retail-adf-dev" `
+     --factory-name "adf-retail-dev-01" `
+     --name "pl_ingest_sales_to_sql" `
+     --parameters targetContainer=datalake sourceFolderPath=landing/sales sourceFileName=sales_2025_02_28.csv processingDate=2025-02-28
+
+   # Remove all resources when finished
+   .\scripts\cleanup_azure.ps1 -ResourceGroup "rg-retail-adf-dev"
+   ```
