@@ -1,0 +1,19 @@
+version: 2
+
+models:
+  - name: int_orders_enriched
+    description: "Capa intermedia que integra pedidos validados con atributos de clientes y productos y calcula métricas financieras."
+    columns:
+      - name: order_id
+        description: "Identificador único del pedido."
+        data_tests:
+          - unique
+          - not_null
+      - name: net_amount
+        description: "Importe neto tras descuento."
+        data_tests:
+          - not_null
+      - name: gross_margin
+        description: "Margen bruto calculado como net_amount - cogs_amount."
+        data_tests:
+          - not_null

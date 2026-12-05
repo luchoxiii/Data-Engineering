@@ -1,0 +1,2 @@
+[console_scripts]
+bq-warehouse = bq_warehouse.pipeline:main

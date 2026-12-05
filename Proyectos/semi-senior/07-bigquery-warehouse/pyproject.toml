@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bigquery-warehouse"
+version = "0.1.0"
+description = "Data Warehouse avanzado en BigQuery con dbt (staging, intermediate, marts incrementales), Looker Studio, validación DAG/OWASP y motor analítico local."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.2.0,<3.0.0",
+    "pyarrow>=16.0.0,<20.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+    "python-dotenv>=1.0.1,<2.0.0",
+]
+
+[project.optional-dependencies]
+bigquery = [
+    "dbt-bigquery>=1.8.0,<2.0.0",
+    "google-cloud-bigquery>=3.25.0,<4.0.0",
+    "google-cloud-storage>=2.18.0,<3.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[project.scripts]
+bq-warehouse = "bq_warehouse.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

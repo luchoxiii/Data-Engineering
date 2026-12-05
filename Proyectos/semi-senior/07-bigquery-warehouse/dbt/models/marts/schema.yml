@@ -1,0 +1,104 @@
+version: 2
+
+models:
+  - name: dim_customers
+    description: "Dimensión de clientes clusterizada por país y segmento con email pseudonimizado (SHA-256)."
+    columns:
+      - name: customer_sk
+        description: "Clave sustituta determinística SHA-256."
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "Clave natural del cliente."
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_products
+    description: "Dimensión de productos clusterizada por categoría y marca."
+    columns:
+      - name: product_sk
+        description: "Clave sustituta determinística SHA-256."
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: "SKU único del producto."
+        data_tests:
+          - unique
+          - not_null
+
+  - name: fct_orders
+    description: "Tabla de hechos incremental (estrategia MERGE) particionada por order_date y clusterizada por country, category y channel."
+    columns:
+      - name: order_sk
+        description: "Clave sustituta única del pedido."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "Clave natural única usada en el MERGE incremental."
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_sk
+        description: "Clave foránea hacia dim_customers."
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_customers')
+              field: customer_sk
+      - name: product_sk
+        description: "Clave foránea hacia dim_products."
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_products')
+              field: product_sk
+      - name: order_date
+        description: "Columna de partición diaria (DATE)."
+        data_tests:
+          - not_null
+      - name: net_amount
+        description: "Monto neto del pedido."
+        data_tests:
+          - not_null
+
+  - name: mart_daily_kpis
+    description: "Data Mart diario particionado por order_date y clusterizado por channel y category para Looker Studio."
+    columns:
+      - name: daily_kpi_sk
+        description: "Clave sustituta única del grano (order_date, channel, category, country)."
+        data_tests:
+          - unique
+          - not_null
+      - name: order_date
+        description: "Fecha del KPI."
+        data_tests:
+          - not_null
+      - name: completed_revenue
+        description: "Ingresos netos de pedidos completados."
+        data_tests:
+          - not_null
+      - name: margin_pct
+        description: "Porcentaje de margen bruto (0.0 si no hubo pedidos completados)."
+        data_tests:
+          - not_null
+      - name: avg_order_value
+        description: "Ticket promedio (0.0 si no hubo pedidos completados)."
+        data_tests:
+          - not_null
+
+  - name: mart_customer_ltv
+    description: "Data Mart de Customer Lifetime Value (LTV) por cliente, país y segmento."
+    columns:
+      - name: customer_sk
+        description: "Clave sustituta única del cliente."
+        data_tests:
+          - unique
+          - not_null
+      - name: lifetime_revenue
+        description: "Ingresos acumulados de pedidos completados."
+        data_tests:
+          - not_null

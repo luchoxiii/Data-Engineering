@@ -1,0 +1,39 @@
+version: 2
+
+unit_tests:
+  - name: test_int_orders_enriched_financial_invariants
+    description: "Verifica que gross_amount - discount_amount = net_amount y el cálculo exacto de gross_margin y margin_pct."
+    model: int_orders_enriched
+    given:
+      - input: ref('stg_orders')
+        rows:
+          - order_id: "BQ-2025-0001"
+            order_date: "2025-01-10"
+            customer_id: "CUST-001"
+            product_id: "PROD-101"
+            channel: "web"
+            status: "completed"
+            quantity: 2
+            unit_price: 990.0
+            discount_pct: 10.0
+            updated_at: "2025-01-10 10:15:00 UTC"
+      - input: ref('stg_customers')
+        rows:
+          - customer_id: "CUST-001"
+            country: "AR"
+            segment: "Enterprise"
+      - input: ref('stg_products')
+        rows:
+          - product_id: "PROD-101"
+            category: "Electronics"
+            brand: "NovaTech"
+            unit_cost: 620.0
+    expect:
+      rows:
+        - order_id: "BQ-2025-0001"
+          gross_amount: 1980.0
+          discount_amount: 198.0
+          net_amount: 1782.0
+          cogs_amount: 1240.0
+          gross_margin: 542.0
+          margin_pct: 30.42
