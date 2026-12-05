@@ -10,8 +10,13 @@ from pathlib import Path
 import pandas as pd
 
 SAFE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
-FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
-TOKEN_LEAK_RE = re.compile(r"(dapi[a-f0-9]{16,}|AccountKey\s*=|SharedAccessSignature\s*=)", re.IGNORECASE)
+FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n")
+SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
+TOKEN_LEAK_RE = re.compile(
+    r"(dapi[a-z0-9-]{16,}|AccountKey\s*=|SharedAccessSignature\s*=|ClientSecret\s*=|"
+    r"-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY-----|Bearer\s+[A-Za-z0-9._-]{20,}|[?&]sig=[A-Za-z0-9%+/=]{16,})",
+    re.IGNORECASE,
+)
 
 
 def safe_table_path(lakehouse_root: Path, layer: str, table_name: str) -> Path:
@@ -34,18 +39,14 @@ def hash_pii_email(email: str) -> str:
 
 
 def sanitize_csv_value(value: object) -> object:
-    """Mitiga CSV Formula Injection (OWASP CWE-1236), incluso con espacios previos."""
+    """Mitiga CSV Formula Injection (OWASP CWE-1236) ante cualquier espacio/salto Unicode."""
     if pd.isna(value):
         return value
     text = str(value)
-    stripped = text.lstrip(" ")
-    if stripped and stripped[0] in FORMULA_PREFIXES:
-        if stripped[0] == "-":
-            try:
-                float(stripped)
-                return text
-            except ValueError:
-                pass
+    stripped = text.lstrip()
+    if (text and text[0] in FORMULA_PREFIXES) or (stripped and stripped[0] in FORMULA_PREFIXES):
+        if text == stripped and SAFE_NEGATIVE_NUM_RE.match(stripped):
+            return text
         return f"'{text}"
     return text
 
@@ -119,5 +120,11 @@ def validate_governance_artifacts(project_root: Path) -> GovernanceReport:
 
         if TOKEN_LEAK_RE.search(dab):
             errors.append("[OWASP A02] Secreto/token detectado en databricks.yml.")
+
+    notebooks_dir = project_root / "notebooks"
+    if notebooks_dir.exists():
+        for nb in sorted(notebooks_dir.glob("*.py")):
+            if TOKEN_LEAK_RE.search(nb.read_text(encoding="utf-8")):
+                errors.append(f"[OWASP A02] Secreto/token detectado en notebook '{nb.name}'.")
 
     return GovernanceReport(is_valid=(len(errors) == 0), checks_passed=passed, errors=errors)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,14 +72,14 @@ def _clean_text(series: pd.Series) -> pd.Series:
 def _save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
     if quarantine_df.empty:
         return None
-    if not run_id or any(ch in run_id for ch in ("/", "\\", "..", "\x00")):
+    if not re.match(r"^[A-Za-z0-9_-]{1,64}$", run_id):
         raise ValueError(f"run_id inválido o inseguro (CWE-22): '{run_id}'")
     root = quarantine_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     out_path = (root / f"silver_quarantine_{run_id}.csv").resolve()
     if not out_path.is_relative_to(root):
         raise ValueError(f"Ruta de cuarentena fuera de directorio permitido: '{run_id}'")
-    safe_df = quarantine_df.copy()
+    safe_df = quarantine_df.drop_duplicates().copy()
     for col in safe_df.columns:
         safe_df[col] = safe_df[col].map(sanitize_csv_value)
     safe_df.to_csv(out_path, index=False)

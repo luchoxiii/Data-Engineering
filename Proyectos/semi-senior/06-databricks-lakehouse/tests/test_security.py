@@ -44,14 +44,35 @@ def test_owasp_a02_pii_email_hashed_with_sha256() -> None:
 
 
 def test_owasp_a03_csv_formula_injection_and_uc_identifiers() -> None:
-    """CWE-1236 / CWE-20: neutraliza fórmulas (incluso con espacios) y valida identificadores UC."""
+    """CWE-1236 / CWE-20: neutraliza fórmulas (incluyendo saltos/Unicode/-inf) y valida identificadores UC."""
     assert sanitize_csv_value("=cmd|'/C calc'!A0").startswith("'=")
     assert sanitize_csv_value("  =1+1") == "'  =1+1"
+    assert sanitize_csv_value("\n=CMD()") == "'\n=CMD()"
+    assert sanitize_csv_value("\u00a0+SUM(1,2)") == "'\u00a0+SUM(1,2)"
+    assert sanitize_csv_value("-inf") == "'-inf"
+    assert sanitize_csv_value("  -2") == "'  -2"
     assert sanitize_csv_value("+SUM(1,2)") == "'+SUM(1,2)"
     assert sanitize_csv_value("-2") == "-2"
 
     with pytest.raises(ValueError, match="UC_CATALOG inválido"):
         UnityCatalogConfig(catalog="BAD; DROP CATALOG")
+
+
+def test_owasp_a02_governance_scans_notebooks_for_leaked_secrets(tmp_path: Path) -> None:
+    """CWE-798: validate_governance_artifacts detecta secretos filtrados en notebooks PySpark."""
+    import shutil
+    from lakehouse.security import validate_governance_artifacts
+
+    shutil.copytree(PROJECT_ROOT / "sql", tmp_path / "sql")
+    shutil.copy2(PROJECT_ROOT / "databricks.yml", tmp_path / "databricks.yml")
+    nb_dir = tmp_path / "notebooks"
+    nb_dir.mkdir()
+    (nb_dir / "01_bronze_ingestion.py").write_text(
+        'token = "dapi1234567890abcdef123456"\n', encoding="utf-8"
+    )
+    report = validate_governance_artifacts(tmp_path)
+    assert not report.is_valid
+    assert any("notebook" in e for e in report.errors)
 
 
 def test_owasp_a04_rejects_oversized_landing_csv(tmp_path: Path) -> None:

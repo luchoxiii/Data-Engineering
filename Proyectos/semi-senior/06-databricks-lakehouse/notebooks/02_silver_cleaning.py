@@ -33,20 +33,28 @@ parsed_df = (
     .withColumn("order_date_parsed", F.to_date(F.trim(F.col("order_date")), "yyyy-MM-dd"))
     .withColumn("qty_int", F.col("quantity").cast("int"))
     .withColumn("price_dec", F.col("unit_price").cast("decimal(12,2)"))
-    .withColumn("disc_dec", F.coalesce(F.col("discount_pct").cast("decimal(5,2)"), F.lit(0.0)))
+    .withColumn(
+        "disc_dec",
+        F.when(
+            F.col("discount_pct").isNull() | (F.trim(F.col("discount_pct")) == ""),
+            F.lit(0.0).cast("decimal(5,2)"),
+        ).otherwise(F.col("discount_pct").cast("decimal(5,2)")),
+    )
 )
 
-is_valid = (
+is_valid = F.coalesce(
     F.col("order_id").isNotNull() & (F.col("order_id") != "")
     & F.col("customer_id").isNotNull() & (F.col("customer_id") != "")
     & F.col("order_date_parsed").isNotNull()
     & (F.col("qty_int") > 0)
     & (F.col("price_dec") > 0)
+    & F.col("disc_dec").isNotNull()
     & (F.col("disc_dec").between(0, 100))
-    & (F.col("status").isin("COMPLETED", "CANCELLED"))
+    & (F.col("status").isin("COMPLETED", "CANCELLED")),
+    F.lit(False),
 )
 
-quarantine_df = parsed_df.filter(~is_valid)
+quarantine_df = parsed_df.filter(~is_valid).drop("customer_email")
 quarantine_df.write.format("delta").mode("append").saveAsTable(quarantine_table)
 
 window_dedup = Window.partitionBy("order_id").orderBy(F.col("_ingested_at").desc())
