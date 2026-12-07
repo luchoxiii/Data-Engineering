@@ -1,0 +1,2 @@
+[console_scripts]
+stream-pipeline = streaming_pipeline.pipeline:main

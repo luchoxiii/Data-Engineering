@@ -17,6 +17,16 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+try:
+    import polars as _pl
+except ImportError:  # pragma: no cover - fallback a Pandas/NumPy
+    _pl = None
+
+try:
+    from portfolio_fast_core import sanitize_csv_batch as _sanitize_csv_batch_rs
+except ImportError:  # pragma: no cover - fallback a Python puro
+    _sanitize_csv_batch_rs = None
+
 from .config import SparkPipelineConfig
 from .data_generator import GeneratedDatasetPaths, generate_multi_format_dataset
 from .logger import get_logger
@@ -88,6 +98,17 @@ def _save_quarantine(df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Pat
 
     dedup_df = df.drop_duplicates().reset_index(drop=True)
     fieldnames = list(dedup_df.columns)
+    if _sanitize_csv_batch_rs is not None and not dedup_df.empty:
+        safe_cols: dict[str, list[str]] = {}
+        for col in fieldnames:
+            raw_vals = ["" if pd.isna(v) else str(v) for v in dedup_df[col].tolist()]
+            safe_cols[col] = _sanitize_csv_batch_rs(raw_vals)
+        with out_path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(fieldnames)
+            writer.writerows(zip(*(safe_cols[col] for col in fieldnames)))
+        return out_path
+
     with out_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
@@ -279,13 +300,131 @@ def _compute_analytics_unoptimized(
     )
 
 
+def _compute_analytics_optimized_polars(
+    clean_orders: pd.DataFrame,
+    web_events: pd.DataFrame,
+    products_parquet: Path,
+    stores_parquet: Path,
+) -> tuple[pd.DataFrame, StrategyBenchmark]:
+    """Ruta OPTIMIZADA con Polars (motor columnar Rust multi-hilo + predicate/projection pushdown)."""
+    if _pl is None:
+        raise RuntimeError("Polars no está instalado en el entorno.")
+    tracemalloc.start()
+    t0 = time.perf_counter()
+
+    needed_cols = [
+        "order_id",
+        "order_date",
+        "customer_id",
+        "product_id",
+        "store_id",
+        "channel",
+        "quantity",
+        "unit_price",
+        "discount_pct",
+    ]
+    orders_lf = (
+        _pl.from_pandas(clean_orders[["status", *needed_cols]])
+        .lazy()
+        .filter(_pl.col("status") == "completed")
+        .select(needed_cols)
+    )
+
+    products_lf = _pl.scan_parquet(products_parquet).select(["product_id", "category", "unit_cost"])
+    stores_lf = _pl.scan_parquet(stores_parquet).select(["store_id", "region"])
+
+    joined_lf = (
+        orders_lf.join(products_lf, on="product_id", how="inner")
+        .join(stores_lf, on="store_id", how="inner")
+    )
+
+    if not web_events.empty:
+        ev_lf = (
+            _pl.from_pandas(web_events[["order_id", "latency_ms"]])
+            .lazy()
+            .group_by("order_id")
+            .agg(_pl.col("latency_ms").mean().round(2, mode="half_to_even").alias("avg_event_latency_ms"))
+        )
+        joined_lf = joined_lf.join(ev_lf, on="order_id", how="left").with_columns(
+            _pl.col("avg_event_latency_ms").fill_null(0.0)
+        )
+    else:
+        joined_lf = joined_lf.with_columns(_pl.lit(0.0).alias("avg_event_latency_ms"))
+
+    gross_expr = (_pl.col("quantity").cast(_pl.Float64) * _pl.col("unit_price")).round(2, mode="half_to_even")
+    disc_expr = (gross_expr * (_pl.col("discount_pct") / 100.0)).round(2, mode="half_to_even")
+    net_expr = (gross_expr - disc_expr).round(2, mode="half_to_even")
+    cogs_expr = (_pl.col("quantity").cast(_pl.Float64) * _pl.col("unit_cost")).round(2, mode="half_to_even")
+
+    base_df = joined_lf.with_columns(
+        net_expr.alias("net_amount"),
+        (net_expr - cogs_expr).round(2, mode="half_to_even").alias("gross_margin"),
+    ).collect()
+
+    daily_reg = (
+        base_df.group_by(["region", "order_date"])
+        .agg(_pl.col("net_amount").sum().alias("daily_rev"))
+        .sort(["region", "order_date"])
+        .with_columns(
+            _pl.col("daily_rev")
+            .rolling_sum(window_size=7, min_samples=1)
+            .over("region")
+            .round(2, mode="half_to_even")
+            .alias("region_7d_rolling_revenue")
+        )
+        .select(["region", "order_date", "region_7d_rolling_revenue"])
+    )
+
+    prod_cat = (
+        base_df.group_by(["category", "product_id"])
+        .agg(_pl.col("net_amount").sum().alias("prod_rev"))
+        .with_columns(
+            _pl.col("prod_rev")
+            .rank(method="dense", descending=True)
+            .over("category")
+            .cast(_pl.Int64)
+            .alias("category_product_rank")
+        )
+        .select(["category", "product_id", "category_product_rank"])
+    )
+
+    out_cols = [field.name for field in OUTPUT_PARQUET_SCHEMA]
+    final_pl = (
+        base_df.join(daily_reg, on=["region", "order_date"], how="left")
+        .join(prod_cat, on=["category", "product_id"], how="left")
+        .select(out_cols)
+    )
+    result = final_pl.to_pandas()
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    rev = round(float(final_pl["net_amount"].sum()), 2)
+    margin = round(float(final_pl["gross_margin"].sum()), 2)
+    rps = round(len(clean_orders) / (elapsed_ms / 1000.0), 1) if elapsed_ms > 0 else 0.0
+    return result, StrategyBenchmark(
+        strategy_name="optimized_polars_rust_pushdown_vectorized",
+        duration_ms=elapsed_ms,
+        peak_mem_kb=round(peak / 1024.0, 1),
+        rows_processed=len(clean_orders),
+        throughput_rps=rps,
+        total_completed_revenue=rev,
+        total_completed_margin=margin,
+    )
+
+
 def _compute_analytics_optimized(
     clean_orders: pd.DataFrame,
     web_events: pd.DataFrame,
     products_parquet: Path,
     stores_parquet: Path,
 ) -> tuple[pd.DataFrame, StrategyBenchmark]:
-    """Ruta OPTIMIZADA: predicate pushdown, column pruning, pre-agregación, broadcast-map y vectorización."""
+    """Ruta OPTIMIZADA: Polars (Rust columnar) si está disponible; fallback Pandas/NumPy vectorizado."""
+    if _pl is not None:
+        return _compute_analytics_optimized_polars(
+            clean_orders, web_events, products_parquet, stores_parquet
+        )
     tracemalloc.start()
     t0 = time.perf_counter()
 

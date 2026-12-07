@@ -8,6 +8,15 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+try:
+    from portfolio_fast_core import (
+        hash_partitions_batch as _hash_partitions_batch_rs,
+        salted_hash_partitions_batch as _salted_hash_partitions_batch_rs,
+    )
+except ImportError:  # pragma: no cover - fallback a zlib stdlib
+    _hash_partitions_batch_rs = None
+    _salted_hash_partitions_batch_rs = None
+
 
 @dataclass(frozen=True)
 class PartitionSkewMetrics:
@@ -30,7 +39,10 @@ class SkewComparisonReport:
 
 
 def _hash_partition(keys: pd.Series, num_partitions: int) -> np.ndarray:
-    """Particionamiento determinístico tipo HashPartitioner de Spark usando CRC32."""
+    """Particionamiento determinístico tipo HashPartitioner de Spark usando CRC32 (Rust paralelo si disponible)."""
+    if _hash_partitions_batch_rs is not None:
+        key_list = [str(k) for k in keys]
+        return np.asarray(_hash_partitions_batch_rs(key_list, num_partitions), dtype=np.int32)
     return np.fromiter(
         (zlib.crc32(str(k).encode("utf-8")) % num_partitions for k in keys),
         dtype=np.int32,
@@ -79,13 +91,20 @@ def evaluate_skew_and_salting(
     before_parts = _hash_partition(df[key_column], num_partitions)
     before_metrics = _compute_metrics(before_parts, num_partitions)
 
-    rng = np.random.default_rng(seed)
-    salts = rng.integers(0, salt_buckets, size=total)
-    salted_keys = pd.Series(
-        [f"{k}#{s}" for k, s in zip(df[key_column].tolist(), salts.tolist())],
-        index=df.index,
-    )
-    after_parts = _hash_partition(salted_keys, num_partitions)
+    if _salted_hash_partitions_batch_rs is not None:
+        key_list = [str(k) for k in df[key_column]]
+        after_parts = np.asarray(
+            _salted_hash_partitions_batch_rs(key_list, num_partitions, salt_buckets, seed),
+            dtype=np.int32,
+        )
+    else:
+        rng = np.random.default_rng(seed)
+        salts = rng.integers(0, salt_buckets, size=total)
+        salted_keys = pd.Series(
+            [f"{k}#{s}" for k, s in zip(df[key_column].tolist(), salts.tolist())],
+            index=df.index,
+        )
+        after_parts = _hash_partition(salted_keys, num_partitions)
     after_metrics = _compute_metrics(after_parts, num_partitions)
 
     reduction = (

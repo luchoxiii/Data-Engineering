@@ -5,6 +5,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+try:
+    from portfolio_fast_core import sanitize_csv_value_rs as _sanitize_csv_value_rs
+except ImportError:  # pragma: no cover - fallback a Python puro
+    _sanitize_csv_value_rs = None
+
 FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n")
 SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -16,6 +21,8 @@ def sanitize_csv_value(value: object) -> object:
     """Neutraliza CSV Formula Injection (OWASP CWE-1236) ante cualquier espacio/salto Unicode."""
     if not isinstance(value, str) or not value:
         return value
+    if _sanitize_csv_value_rs is not None:
+        return _sanitize_csv_value_rs(value)
     stripped = value.lstrip()
     if (value and value[0] in FORMULA_PREFIXES) or (stripped and stripped[0] in FORMULA_PREFIXES):
         if value == stripped and SAFE_NEGATIVE_NUM_RE.match(stripped):
