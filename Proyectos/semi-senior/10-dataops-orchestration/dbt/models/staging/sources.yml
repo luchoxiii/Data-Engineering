@@ -1,0 +1,21 @@
+version: 2
+
+sources:
+  - name: raw_retail
+    schema: raw
+    description: "Tablas crudas cargadas idempotentemente por los DAGs de Apache Airflow."
+    tables:
+      - name: orders_landing
+        description: "Pedidos diarios validados y seudonimizados (PII SHA-256)."
+        columns:
+          - name: order_id
+            tests:
+              - not_null
+              - unique
+          - name: order_date
+            tests:
+              - not_null
+          - name: status
+            tests:
+              - accepted_values:
+                  values: ["completed", "cancelled"]

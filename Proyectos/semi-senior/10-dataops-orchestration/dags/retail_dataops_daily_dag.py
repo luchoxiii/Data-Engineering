@@ -1,0 +1,123 @@
+"""DAG modular diario de Apache Airflow (DataOps + dbt + PostgreSQL + Alertas SLA).
+
+Buenas prácticas aplicadas (Airflow 2.10+ / Cloud Composer):
+- Cero ejecución de consultas DB/API en el nivel superior del archivo (parseo rápido).
+- Idempotencia estricta por `{{ ds }}` (logical_date) compatible con backfills.
+- Retries con backoff exponencial, execution_timeout por tarea y SLA explícito.
+- Secretos y conexiones administrados exclusivamente vía Airflow Connections / Variables / env vars.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+from airflow.operators.python import PythonOperator
+from airflow.utils.task_group import TaskGroup
+
+logger = logging.getLogger("airflow.task.retail_dataops")
+
+
+def _notify_task_failure(context: dict[str, Any]) -> None:
+    """Callback estructurado de alerta ante fallos de tarea (sin exponer secretos)."""
+    ti = context.get("task_instance")
+    dag_id = ti.dag_id if ti else "retail_dataops_daily"
+    task_id = ti.task_id if ti else "unknown"
+    logical_date = context.get("ds", "unknown")
+    exc = context.get("exception")
+    logger.error(
+        "DATAOPS_ALERT | severity=CRITICAL | dag=%s | task=%s | ds=%s | error=%s",
+        dag_id,
+        task_id,
+        logical_date,
+        type(exc).__name__ if exc else "TaskFailed",
+    )
+
+
+def _run_python_stage(stage: str, logical_date: str) -> dict[str, Any]:
+    """Invoca de forma lazy el paquete `dataops_orchestration` dentro de la tarea."""
+    from dataops_orchestration.config import load_config
+    from dataops_orchestration.pipeline import run_single_stage
+
+    cfg = load_config()
+    return run_single_stage(cfg, stage=stage, logical_date=logical_date)
+
+
+DEFAULT_ARGS: dict[str, Any] = {
+    "owner": "dataops-platform",
+    "depends_on_past": False,
+    "email_on_failure": False,
+    "email_on_retry": False,
+    "retries": 3,
+    "retry_delay": timedelta(minutes=2),
+    "retry_exponential_backoff": True,
+    "max_retry_delay": timedelta(minutes=15),
+    "execution_timeout": timedelta(minutes=15),
+    "sla": timedelta(minutes=30),
+    "on_failure_callback": _notify_task_failure,
+}
+
+with DAG(
+    dag_id="retail_dataops_daily",
+    description="Pipeline DataOps diario: extracción -> calidad/cuarentena -> staging PostgreSQL -> dbt -> SLA.",
+    default_args=DEFAULT_ARGS,
+    start_date=datetime(2025, 3, 1, tzinfo=timezone.utc),
+    schedule="0 6 * * *",
+    catchup=False,
+    max_active_runs=1,
+    tags=["dataops", "retail", "dbt", "postgresql", "semi-senior"],
+    doc_md=__doc__,
+) as dag:
+    with TaskGroup(group_id="ingest_and_validate") as ingest_group:
+        extract_raw = PythonOperator(
+            task_id="extract_orders_batch",
+            python_callable=_run_python_stage,
+            op_kwargs={"stage": "extract", "logical_date": "{{ ds }}"},
+            execution_timeout=timedelta(minutes=5),
+        )
+
+        validate_quality = PythonOperator(
+            task_id="validate_and_quarantine",
+            python_callable=_run_python_stage,
+            op_kwargs={"stage": "validate", "logical_date": "{{ ds }}"},
+            execution_timeout=timedelta(minutes=10),
+        )
+
+        load_staging = PythonOperator(
+            task_id="load_staging_postgres",
+            python_callable=_run_python_stage,
+            op_kwargs={"stage": "load", "logical_date": "{{ ds }}"},
+            execution_timeout=timedelta(minutes=10),
+        )
+
+        extract_raw >> validate_quality >> load_staging
+
+    with TaskGroup(group_id="dbt_transformations") as dbt_group:
+        dbt_run = BashOperator(
+            task_id="dbt_run_models",
+            bash_command=(
+                "dbt run --project-dir /opt/airflow/dbt --profiles-dir /opt/airflow/dbt "
+                "--vars '{\"logical_date\": \"{{ ds }}\"}'"
+            ),
+            execution_timeout=timedelta(minutes=15),
+        )
+
+        dbt_test = BashOperator(
+            task_id="dbt_test_quality",
+            bash_command="dbt test --project-dir /opt/airflow/dbt --profiles-dir /opt/airflow/dbt",
+            execution_timeout=timedelta(minutes=10),
+        )
+
+        dbt_run >> dbt_test
+
+    publish_metrics = PythonOperator(
+        task_id="publish_ops_metrics_and_alerts",
+        python_callable=_run_python_stage,
+        op_kwargs={"stage": "metrics", "logical_date": "{{ ds }}"},
+        execution_timeout=timedelta(minutes=5),
+    )
+
+    ingest_group >> dbt_group >> publish_metrics

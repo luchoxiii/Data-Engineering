@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dataops-orchestration"
+version = "0.1.0"
+description = "DataOps y orquestación end-to-end: Apache Airflow DAGs, Docker/Podman Compose, dbt PostgreSQL, CI/CD GitHub Actions, retries, timeouts, backfills y observabilidad."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-dotenv>=1.0.1,<2.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+]
+
+[project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.2.0,<4.0.0",
+]
+dbt = [
+    "dbt-postgres>=1.8.0,<2.0.0",
+]
+airflow = [
+    "apache-airflow>=2.10.0,<3.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[project.scripts]
+dataops-orchestrator = "dataops_orchestration.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
