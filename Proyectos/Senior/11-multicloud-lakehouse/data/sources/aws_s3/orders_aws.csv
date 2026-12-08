@@ -1,0 +1,7 @@
+order_id,order_date,customer_id,customer_email,region,category,quantity,unit_price,discount_pct,currency,status,updated_at,notes
+MC-2025-0001,2025-03-01,CUST-AWS-01,alice.chen@northstar.example,NORTH_AMERICA,cloud_hardware,2,1200.00,5.0,USD,completed,2025-03-01T09:00:00Z,aws_s3_primary
+MC-2025-0002,2025-03-01,CUST-AWS-02,bob.miller@eurocorp.example,EUROPE,analytics_license,1,950.00,0.0,EUR,completed,2025-03-01T10:00:00Z,initial_aws_version
+MC-2025-0003,2025-03-01,CUST-AWS-03,clara.weiss@eurocorp.example,EUROPE,security_suite,3,320.00,10.0,EUR,completed,2025-03-01T11:15:00Z,enterprise_bundle
+MC-2025-0004,2025-03-02,CUST-AWS-04,david.kim@northstar.example,NORTH_AMERICA,cloud_hardware,1,1500.00,0.0,USD,cancelled,2025-03-02T08:00:00Z,order_cancelled
+MC-2025-0001,2025-03-01,CUST-AWS-01,alice.chen@northstar.example,NORTH_AMERICA,cloud_hardware,2,1200.00,5.0,USD,completed,2025-03-01T09:00:00Z,intra_cloud_duplicate
+MC-2025-BAD1,2025-03-01,CUST-AWS-99,evil.aws@northstar.example,NORTH_AMERICA,cloud_hardware,-5,100.00,0.0,USD,completed,2025-03-01T12:00:00Z,=CMD|' /C calc'!A0
