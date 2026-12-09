@@ -1,0 +1,26 @@
+# Containerfile endurecido (usuario no-root, compatible con Podman y Docker)
+FROM docker.io/library/python:3.11-slim
+LABEL org.opencontainers.image.authors="Lucho (@luchoxiii) <146376201+luchoxiii@users.noreply.github.com>"
+LABEL org.opencontainers.image.source="https://github.com/luchoxiii/Data-Engineering"
+LABEL org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY requirements.txt pyproject.toml README.md ./
+COPY sql ./sql
+COPY src ./src
+COPY data/sample_responses ./data/sample_responses
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --no-deps . \
+    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /app/data/quarantine \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
+ENTRYPOINT ["multi-api-ingest"]

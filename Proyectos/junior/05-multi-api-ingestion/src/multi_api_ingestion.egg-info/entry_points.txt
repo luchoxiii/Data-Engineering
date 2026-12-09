@@ -1,0 +1,2 @@
+[console_scripts]
+multi-api-ingest = multi_api.pipeline:main

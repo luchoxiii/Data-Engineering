@@ -1,0 +1,10 @@
+{
+  "latitude": -34.6037,
+  "longitude": -58.3816,
+  "timezone": "UTC",
+  "current": {
+    "time": "2025-02-28T12:00:00Z",
+    "temperature_2m": 26.4,
+    "wind_speed_10m": 14.2
+  }
+}
