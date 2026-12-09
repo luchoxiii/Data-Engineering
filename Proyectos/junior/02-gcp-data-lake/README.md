@@ -69,6 +69,12 @@ Las columnas `category`, `order_year` y `order_month` se codifican únicamente e
 | `order_year` | Partición Hive | `int64` (ruta) | `INT64` | Año del pedido |
 | `order_month` | Partición Hive | `int64` (ruta) | `INT64` | Mes del pedido |
 
+## Controles de seguridad OWASP incluidos
+
+- **A01 — Path Traversal y Mínimo Privilegio (`CWE-22`):** `validate_object_key()` + `is_relative_to()` impiden escapes de directorio; los valores de partición `category` se validan con `^[a-z0-9_-]{1,50}$`; `run_id` en cuarentena se restringe a `^[A-Za-z0-9_-]{1,64}$`; los scripts GCP aplican `--public-access-prevention`, `--uniform-bucket-level-access` y `GRANT roles/bigquery.dataEditor ON SCHEMA` acotado al dataset.
+- **A03 — Inyección (`CWE-20`, `CWE-78`, `CWE-1236`):** validación regex estricta en identificadores GCP/BigQuery y parámetros `[ValidatePattern]` en scripts `.ps1`/`.sh`; sanitización anti-CSV Formula Injection (espacios/saltos Unicode y `-inf`) en cuarentena.
+- **A04 / A05 — Anti-DoS y Contenedores (`CWE-400`, `CWE-250`):** límite `MAX_INPUT_FILE_MB` tanto en ingesta como en transformación Parquet; `Containerfile` no-root (`USER appuser`, UID `10001`).
+
 ## Instalación
 
 ```powershell
@@ -172,3 +178,11 @@ pytest -v
 - **Procesamiento en memoria:** `transform_raw_to_parquet` consolida los archivos en memoria; para volúmenes grandes conviene migrar a **Dataproc Serverless (PySpark)** o **Dataflow**.
 - **Cargas incrementales:** actualmente reescribe `processed/orders/` y usa `WRITE_TRUNCATE` en BigQuery; en producción se recomienda procesar por partición de fecha (`ingestion_date`) con `MERGE`.
 - **Ciclo de vida:** agregar reglas de Lifecycle en Cloud Storage para mover `raw/` a `Nearline`/`Coldline` tras 30-90 días.
+
+---
+
+## Autoría, Supervisión y Licencia
+
+- **Autor y supervisor:** **Lucho** ([@luchoxiii](https://github.com/luchoxiii))
+- **Repositorio oficial:** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
+- **Licencia:** Proyecto publicado bajo la supervisión y licencia del repositorio **luchoxiii/Data-Engineering** (**MIT License** — `Copyright (c) 2026 Lucho (@luchoxiii)`). Cualquier uso, redistribución o modificación debe conservar esta atribución y los términos de licencia del repositorio oficial.

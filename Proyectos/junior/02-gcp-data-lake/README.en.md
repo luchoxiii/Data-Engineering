@@ -104,3 +104,11 @@ podman run --rm --env-file .env -v "${PWD}/data:/app/data" gcp-datalake:latest
 pytest -v
 .\scripts\cleanup_gcp.ps1 -ProjectId "your-gcp-project" -BucketName "your-unique-bucket"
 ```
+
+---
+
+## Authorship, Supervision & License
+
+- **Author & Maintainer:** **Lucho** ([@luchoxiii](https://github.com/luchoxiii))
+- **Official Repository:** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
+- **License:** Published under the supervision and license of the **luchoxiii/Data-Engineering** repository (**MIT License** — `Copyright (c) 2026 Lucho (@luchoxiii)`). Any use, redistribution, or modification must retain this attribution and comply with the official repository license terms.
