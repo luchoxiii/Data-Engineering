@@ -1,4 +1,0 @@
-sale_id,sale_date,region,store_code,product_sku,quantity,unit_price,rejection_reason
-ADF-2025-0004,fecha-invalida,Norte,ST-001,SKU-100,1,49.90,invalid_sale_date
-ADF-2025-0005,2025-02-28,Sur,,SKU-103,2,80.00,missing_store_code
-ADF-2025-0006,2025-02-28,Centro,ST-004,SKU-104,-5,15.00,invalid_quantity
