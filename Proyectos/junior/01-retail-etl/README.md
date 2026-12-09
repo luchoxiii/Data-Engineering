@@ -182,7 +182,20 @@ Este pipeline es agnóstico de proveedor y puede cargar directamente en **AWS RD
    POSTGRES_CONNECT_TIMEOUT=15
    ```
 
-   *(Usar `POSTGRES_SSLMODE=require` si el proveedor no requiere certificado CA customizado en el cliente.)*
+   *(Usar `POSTGRES_SSLMODE=require` si el proveedor no requiere certificado CA customizado en el cliente, o definir `POSTGRES_SSLROOTCERT=/ruta/a/server-ca.pem` para `verify-ca`/`verify-full` en GCP Cloud SQL.)*
+
+   **Ejecución nativa en GCP (Cloud Run Job + Cloud SQL for PostgreSQL):**
+   Cuando se monta Cloud SQL mediante Auth Proxy (`--set-cloudsql-instances`), el socket Unix queda en `/cloudsql/<PROJECT>:<REGION>:<INSTANCE>` (túnel mTLS gestionado por GCP). `DatabaseConfig` detecta automáticamente `POSTGRES_HOST=/cloudsql/...` y evita el fallo de `sslmode=require` sobre sockets Unix:
+
+   ```bash
+   gcloud run jobs deploy retail-etl-job \
+     --image=<REGION>-docker.pkg.dev/<PROJECT>/data-eng/retail-etl:latest \
+     --region=<REGION> \
+     --set-cloudsql-instances=<PROJECT>:<REGION>:<INSTANCE> \
+     --set-env-vars="POSTGRES_HOST=/cloudsql/<PROJECT>:<REGION>:<INSTANCE>,POSTGRES_DB=retail_db,POSTGRES_USER=retail_etl_user" \
+     --set-secrets="POSTGRES_PASSWORD=retail-etl-pg-password:latest"
+   gcloud run jobs execute retail-etl-job --region=<REGION>
+   ```
 
 2. **Inicializar el esquema y las tablas en la base cloud** (opcional, `retail-etl` también ejecuta `sql/01_schema.sql` de forma idempotente):
 

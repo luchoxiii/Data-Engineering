@@ -1,0 +1,11 @@
+.venv/
+venv/
+.git/
+.pytest_cache/
+__pycache__/
+*.pyc
+.env
+.env.local
+data/quarantine/*.csv
+logs/
+*.log

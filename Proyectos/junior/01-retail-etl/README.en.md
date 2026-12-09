@@ -101,6 +101,9 @@ This pipeline is cloud-agnostic and loads directly into **AWS RDS for PostgreSQL
    podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-etl:latest
    ```
 
+   **Native GCP execution (Cloud Run Job + Cloud SQL for PostgreSQL):**
+   When attaching Cloud SQL via Auth Proxy (`--set-cloudsql-instances`), `DatabaseConfig` automatically detects `/cloudsql/...` Unix sockets (avoiding `sslmode=require` errors over mTLS-proxied Unix sockets) and also supports `POSTGRES_SSLROOTCERT` for `verify-ca`/`verify-full` over Public/Private IP.
+
 4. **Verify run audit (`retail.etl_runs`) and analytical queries:**
 
    ```powershell
