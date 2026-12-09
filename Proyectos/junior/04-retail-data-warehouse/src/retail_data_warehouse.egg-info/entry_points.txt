@@ -1,2 +1,0 @@
-[console_scripts]
-retail-dw = retail_dw.pipeline:main

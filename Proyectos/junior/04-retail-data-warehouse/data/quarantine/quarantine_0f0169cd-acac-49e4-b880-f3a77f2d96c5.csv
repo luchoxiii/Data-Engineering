@@ -1,3 +1,0 @@
-sale_id,sale_date,product_id,customer_id,store_id,quantity,unit_price,discount_pct,updated_at,rejection_reason
-W-2025-0006,2025-01-25,P-999,C-001,S-01,1,50.00,0,2025-01-25T09:00:00Z,unknown_product_id
-W-2025-0007,2025-01-26,P-001,C-002,S-02,-1,99.90,0,2025-01-26T09:30:00Z,invalid_quantity
