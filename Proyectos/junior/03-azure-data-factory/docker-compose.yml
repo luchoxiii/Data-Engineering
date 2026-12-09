@@ -1,0 +1,22 @@
+# Compatible con Podman Compose (`podman compose up -d`) y Docker Compose (`docker compose up -d`)
+# Azurite emula Azure Storage / Blob / ADLS localmente en 127.0.0.1 (OWASP A05)
+services:
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.33.0
+    container_name: adf_azurite_storage
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    command: "azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --location /data --loose"
+    ports:
+      - "127.0.0.1:10000:10000"
+      - "127.0.0.1:10001:10001"
+      - "127.0.0.1:10002:10002"
+    volumes:
+      - azurite_data:/data
+
+volumes:
+  azurite_data:
