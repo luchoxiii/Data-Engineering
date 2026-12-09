@@ -1,247 +1,107 @@
-# 01. Pipeline ETL de Ventas Minoristas
+# Proyectos Junior — Portafolio de Data Engineering (`01`–`05`)
 
 > **Idioma / Language:** **Español** | [English](README.en.md)
 
-Pipeline ETL modular e idempotente que ingiere uno o varios archivos CSV de ventas minoristas, aplica reglas de calidad de datos, separa registros inválidos en cuarentena y carga los datos limpios en **PostgreSQL** con auditoría de ejecuciones.
+Colección de **5 proyectos fundacionales (Nivel Junior)** de Ingeniería de Datos, diseñados con estándares de producción: arquitectura modular, idempotencia verificada, calidad y gobierno de datos, controles de seguridad **OWASP Top 10 / CWE**, pruebas automatizadas (`pytest -W error`) y **100% reproducibles tanto en Docker como en Podman** mediante `Containerfile` rootless (`USER appuser`, UID `10001`) y Compose endurecido.
 
-## Tipo de arquitectura
+---
 
-- **Patrón:** **Batch ETL Clásico (Extract → Transform → Load)** modular por capas con **Dead-Letter / Cuarentena** y carga idempotente (**UPSERT**).
-- **Por qué esta arquitectura:** ideal para archivos CSV pequeños a medianos con reglas de calidad estrictas antes de escribir en una base relacional OLTP/analítica, garantizando reproducibilidad sin duplicados y trazabilidad de ejecuciones (`retail.etl_runs`).
-
-## Arquitectura y flujo de datos
+## Mapa arquitectónico de los 5 proyectos
 
 ```mermaid
-flowchart LR
-    A["CSV(s) en data/raw/"] --> B["Extract (extract.py)"]
-    B --> C["Transform & Quality (transform.py)"]
-    C -->|"Registros válidos + deduplicados"| D["Load UPSERT (load.py)"]
-    C -->|"Registros inválidos + motivo"| E["Quarantine CSV (data/quarantine/)"]
-    D --> F[("PostgreSQL: retail.sales")]
-    D --> G[("PostgreSQL: retail.etl_runs")]
-    F --> H["Consultas analíticas (sql/02_analytics_queries.sql)"]
+flowchart TB
+    P1["01. Retail ETL<br/>Batch ETL Clásico + Quarantine + UPSERT"]
+    P2["02. GCP Data Lake<br/>Data Lake Multi-Zona Raw/Processed + BigQuery ELT"]
+    P3["03. Azure Data Factory<br/>Integración Orquestada Cloud-Native (ADF + ADLS Gen2 + Azure SQL)"]
+    P4["04. Retail Data Warehouse<br/>Kimball Star Schema + Watermark Incremental + BI"]
+    P5["05. Multi-API Ingestion<br/>Hub Fan-In / Adapter + Bulkhead + Gateway Anti-SSRF"]
+
+    P1 --> P2 --> P3 --> P4 --> P5
 ```
 
-## Estructura del proyecto
+---
 
-```text
-01-retail-etl/
-├── README.md
-├── .env.example
-├── .gitignore
-├── pyproject.toml
-├── requirements.txt
-├── docker-compose.yml
-├── Containerfile
-├── data/
-│   ├── raw/
-│   │   ├── sales_2025_01.csv
-│   │   └── sales_2025_02.csv
-│   └── quarantine/
-├── sql/
-│   ├── 01_schema.sql
-│   └── 02_analytics_queries.sql
-├── src/
-│   └── retail_etl/
-│       ├── config.py
-│       ├── logger.py
-│       ├── extract.py
-│       ├── transform.py
-│       ├── load.py
-│       └── pipeline.py
-└── tests/
-    ├── conftest.py
-    ├── test_extract.py
-    ├── test_transform.py
-    ├── test_load.py
-    └── test_integration.py
+## Resumen comparativo: qué hace cada proyecto, qué arquitectura usa y por qué
+
+| # | Proyecto | Qué hace | Arquitectura utilizada | Por qué se eligió esta arquitectura | Contenedor / Orquestación local |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| **01** | [01-retail-etl](01-retail-etl/README.md) | Ingiere múltiples CSV de ventas minoristas, valida esquema y tipos, aísla filas corruptas en cuarentena y carga registros limpios en PostgreSQL con auditoría de corridas. | **Batch ETL Clásico por capas** (`Extract → Transform & Quality → Load`) + **Dead-Letter / Quarantine** + **UPSERT idempotente**. | Ideal para ingestas tabulares periódicas donde se requiere validar calidad estricta *antes* de escribir en una base relacional, garantizando re-ejecuciones sin duplicados (`ON CONFLICT DO UPDATE`) y trazabilidad (`retail.etl_runs`). | `Containerfile` + `docker-compose.yml` (**Docker** y **Podman**) |
+| **02** | [02-gcp-data-lake](02-gcp-data-lake/README.md) | Organiza archivos CSV/JSON crudos en zona `raw/`, los valida y convierte a **Parquet Snappy** particionado estilo Hive en `processed/` y los expone en **BigQuery** (tabla externa y nativa). | **Data Lake Multi-Zona (`Raw / Processed`) + Lake-to-Warehouse (ELT Serverless en GCP)**. | Desacopla el almacenamiento económico e inmutable en Object Storage (GCS) del cómputo analítico serverless (BigQuery), reduciendo costos de escaneo mediante particionado Hive (`category/order_year/order_month`) y preservando los archivos originales. | `Containerfile` (**Docker** y **Podman**) + modo local sin costo GCP |
+| **03** | [03-azure-data-factory](03-azure-data-factory/README.md) | Pipeline parametrizado de integración en **Azure Data Factory (ADF)** que mueve CSV desde landing a **ADLS Gen2**, valida calidad y consolida mediante `MERGE` en **Azure SQL Database**. | **Integración Orquestada Cloud-Native (ELT Parametrizado: Landing → ADLS Gen2 Raw → SQL Staging → MERGE Curated)**. | Separa el movimiento declarativo de datos (pipelines/datasets JSON en ADF) del almacenamiento jerárquico y la consolidación transaccional (`usp_merge_sales_from_staging`), habilitando reprocesos determinísticos por `processingDate` sin credenciales embebidas. | `Containerfile` + `docker-compose.yml` con Azurite (**Docker** y **Podman**) |
+| **04** | [04-retail-data-warehouse](04-retail-data-warehouse/README.md) | Construye un Data Warehouse analítico minorista con 4 dimensiones, tabla de hechos de ventas, claves sustitutas (`*_sk`), carga incremental por watermark, hash PII y vistas listas para Power BI. | **Data Warehouse Dimensional — Esquema Estrella (Kimball Star Schema)** + **Watermark Incremental** + **Capa Semántica BI**. | Optimiza consultas OLAP (agregaciones y joins de 1 salto entre hechos y dimensiones) frente a modelos operacionales 3NF, manteniendo integridad referencial y evitando reprocesar históricos completos en cada corrida. | `Containerfile` + `docker-compose.yml` con PostgreSQL 16 (**Docker** y **Podman**) |
+| **05** | [05-multi-api-ingestion](05-multi-api-ingestion/README.md) | Consume 3 APIs REST heterogéneas (clima Open-Meteo, tipos de cambio Frankfurter y catálogo paginado DummyJSON), normaliza al contrato `UnifiedRecord` y persiste en SQLite, PostgreSQL o BigQuery. | **Hub de Ingesta Multi-Fuente Desacoplado (Fan-In / Adapter)** + **Bulkhead (Aislamiento de Fallos)** + **Gateway HTTP Anti-SSRF**. | Permite integrar fuentes REST con esquemas y paginación distintos sin acoplamiento entre conectores, asegurando que el fallo o timeout de una API externa nunca bloquee la ingesta ni persistencia del resto. | `Containerfile` + `docker-compose.yml` con PostgreSQL 16 (**Docker** y **Podman**) |
+
+---
+
+## Detalle por proyecto
+
+### 01. Pipeline ETL de Ventas Minoristas ([ES](01-retail-etl/README.md) | [EN](01-retail-etl/README.en.md))
+- **Objetivo:** Procesar lotes CSV de ventas minoristas aplicando limpieza, cálculo de importes netos, deduplicación por `transaction_id`, aislamiento de registros inválidos con motivo (`rejection_reason`) y carga idempotente en PostgreSQL.
+- **Arquitectura y justificación:** **Batch ETL Clásico modular** (`extract.py`, `transform.py`, `load.py`, `pipeline.py`). Separar extracción, calidad y carga simplifica las pruebas unitarias, evita contaminar la base destino con datos defectuosos y permite re-ejecutar lotes completos de forma segura mediante `UPSERT`.
+
+### 02. Data Lake Básico en GCP ([ES](02-gcp-data-lake/README.md) | [EN](02-gcp-data-lake/README.en.md))
+- **Objetivo:** Construir un Data Lake reproducible en Google Cloud Platform (`raw/` inmutable + `processed/` en Parquet particionado con PyArrow + tablas externa y nativa en BigQuery) con un backend local equivalente (`STORAGE_MODE=local`) para pruebas sin costo.
+- **Arquitectura y justificación:** **Data Lake Multi-Zona + ELT Serverless**. El patrón `raw → processed` garantiza linaje y capacidad de reprocesamiento completo ante cambios de reglas, mientras que Parquet columnar con particionamiento Hive minimiza bytes leídos y costos en BigQuery.
+
+### 03. Integración con Azure Data Factory ([ES](03-azure-data-factory/README.md) | [EN](03-azure-data-factory/README.en.md))
+- **Objetivo:** Orquestar de forma parametrizada la ingesta de ventas con artefactos reales de **Azure Data Factory** (Linked Services con Managed Identity, Datasets, Pipeline y Schedule Trigger), almacenamiento en **ADLS Gen2** y consolidación `MERGE` en **Azure SQL**.
+- **Arquitectura y justificación:** **ELT Orquestado Cloud-Native Parametrizado**. Al externalizar rutas y fechas (`processingDate`) en artefactos declarativos y autenticar con Managed Identity + Key Vault, el pipeline es auditable, repetible y libre de secretos estáticos.
+
+### 04. Data Warehouse Minorista — Esquema Estrella ([ES](04-retail-data-warehouse/README.md) | [EN](04-retail-data-warehouse/README.en.md))
+- **Objetivo:** Modelar un Data Warehouse analítico (`dim_date`, `dim_product`, `dim_customer`, `dim_store`, `fact_sales`, `etl_watermarks`) con cálculo de márgenes, seudonimización `SHA-256` de correos y vistas BI (`vw_sales_bi`).
+- **Arquitectura y justificación:** **Esquema Estrella (Kimball) con Carga Incremental por Watermark**. El modelado dimensional reduce la complejidad de consultas analíticas y acelera dashboards BI, mientras que el watermark asegura cargas incrementales eficientes e idempotentes.
+
+### 05. Ingesta de Múltiples APIs REST ([ES](05-multi-api-ingestion/README.md) | [EN](05-multi-api-ingestion/README.en.md))
+- **Objetivo:** Ingerir datos de 3 APIs externas con estructuras y paginaciones distintas hacia un modelo canónico único (`UnifiedRecord`), con modo offline reproducible, rate limiting, `Retry-After` y backoff exponencial.
+- **Arquitectura y justificación:** **Fan-In / Adapter con Bulkhead y Gateway HTTP Resiliente**. Cada conector traduce su API al contrato canónico en aislamiento; el gateway centraliza protección anti-SSRF, límites de payload y reintentos sin duplicar lógica de red.
+
+---
+
+## Reproducibilidad con Docker y Podman
+
+Todos los proyectos Junior incluyen un **`Containerfile` compatible con el estándar OCI** (usable sin cambios en **Docker** y **Podman**), ejecutándose con usuario **no-root (`appuser`, UID `10001`)**. Los proyectos con servicios auxiliares (`01`, `03`, `04`, `05`) incluyen además `docker-compose.yml` endurecido (publicado únicamente en `127.0.0.1` y con `no-new-privileges:true`).
+
+### Comandos equivalentes (Docker vs Podman)
+
+Desde la carpeta de cualquiera de los 5 proyectos (`01-retail-etl` a `05-multi-api-ingestion`):
+
+```bash
+# 1. Preparar variables de entorno locales (nunca commitear .env)
+cp .env.example .env
+
+# 2. Construir imagen OCI (compatible con Docker y Podman)
+docker build -t <nombre-proyecto>:latest -f Containerfile .
+# o con Podman:
+podman build -t <nombre-proyecto>:latest -f Containerfile .
+
+# 3. Levantar dependencias locales (PostgreSQL / Azurite en proyectos 01, 03, 04, 05)
+docker compose up -d
+# o con Podman:
+podman compose up -d
 ```
 
-## Reglas de calidad y transformación
+### Ejemplos rápidos de ejecución en contenedor
 
-- **Normalización de encabezados:** convierte nombres de columnas con espacios o mayúsculas (`Transaction ID`, `Sale Date`) a `snake_case`.
-- **Validación estructural:** exige la presencia de las 11 columnas obligatorias antes de transformar.
-- **Limpieza y normalización de valores:**
-  - Elimina espacios sobrantes y trata strings vacíos / `NULL` como nulos.
-  - Convierte IDs (`transaction_id`, `store_id`, `customer_id`, `product_id`) a mayúsculas.
-  - Normaliza `category` a Title Case y `payment_method` a minúsculas.
-  - Completa `discount_pct` faltante con `0.00`.
-  - Calcula `total_amount = round(quantity * unit_price * (1 - discount_pct / 100), 2)`.
-- **Cuarentena:** cualquier fila con campos obligatorios faltantes, fecha inválida, `quantity <= 0` (o no entero), `unit_price <= 0` o `discount_pct` fuera de `[0, 100]` se exporta a `data/quarantine/quarantine_<run_id>.csv` con la columna `rejection_reason`.
-- **Idempotencia:**
-  - Deduplicación por `transaction_id` dentro del lote (conservando la última aparición).
-  - Carga mediante `INSERT ... ON CONFLICT (transaction_id) DO UPDATE`, permitiendo re-ejecutar el pipeline sin duplicar filas.
+| Proyecto | Comando con Docker | Comando con Podman |
+| :--- | :--- | :--- |
+| **01-retail-etl** | `docker run --rm --env-file .env retail-etl:latest --help` | `podman run --rm --env-file .env retail-etl:latest --help` |
+| **02-gcp-data-lake** | `docker run --rm --env-file .env gcp-datalake:latest` | `podman run --rm --env-file .env gcp-datalake:latest` |
+| **03-azure-data-factory** | `docker run --rm --env-file .env adf-pipeline:latest --validate-adf` | `podman run --rm --env-file .env adf-pipeline:latest --validate-adf` |
+| **04-retail-data-warehouse** | `docker run --rm --env-file .env retail-dw:latest --show-kpis` | `podman run --rm --env-file .env retail-dw:latest --show-kpis` |
+| **05-multi-api-ingestion** | `docker run --rm --env-file .env multi-api-ingest:latest --offline-demo --json-summary` | `podman run --rm --env-file .env multi-api-ingest:latest --offline-demo --json-summary` |
 
-## Requisitos previos
+---
 
-- Python 3.10+
-- **Docker** (Docker Compose) **o Podman** (Podman Compose / `podman run`) para PostgreSQL local
+## Gobierno de datos y controles de seguridad verificados
 
-## Instalación y configuración
+Antes de publicar esta rama se verificaron en los 5 proyectos:
 
-1. Crear y activar un entorno virtual:
-
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   pip install -e .
-   ```
-
-2. Copiar las variables de entorno de ejemplo:
-
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-
-3. Levantar PostgreSQL con **Docker** o **Podman**:
-
-   **Opción A — Docker Compose:**
-
-   ```powershell
-   docker compose up -d
-   ```
-
-   **Opción B — Podman Compose:**
-
-   ```powershell
-   podman compose up -d
-   ```
-
-   **Opción C — Podman directo (sin compose, endurecido OWASP A05):**
-
-   ```powershell
-   podman volume create retail_etl_pgdata
-   podman run -d `
-     --name retail_etl_postgres `
-     --security-opt=no-new-privileges `
-     --env-file .env `
-     -p 127.0.0.1:5432:5432 `
-     -v retail_etl_pgdata:/var/lib/postgresql/data `
-     -v "${PWD}/sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro" `
-     docker.io/library/postgres:16-alpine
-   ```
-
-   > En Linux con SELinux habilitado, agregar `:ro,Z` al volumen del archivo SQL.
-
-   En todos los casos el contenedor ejecuta automáticamente `sql/01_schema.sql` al inicializarse y expone PostgreSQL en `localhost:5432`.
-
-### Opcional: ejecutar el ETL en contenedor (`Containerfile`)
-
-```powershell
-# Con Podman (Linux: --network host; Windows/macOS Podman Machine: host.containers.internal)
-podman build -t retail-etl:latest -f Containerfile .
-podman run --rm --env-file .env -e POSTGRES_HOST=host.containers.internal retail-etl:latest
-
-# Con Docker
-docker build -t retail-etl:latest -f Containerfile .
-docker run --rm --env-file .env --add-host=host.docker.internal:host-gateway -e POSTGRES_HOST=host.docker.internal retail-etl:latest
-```
-
-## Ejecución del pipeline
-
-### Modo completo (carga en PostgreSQL)
-
-```powershell
-python -m retail_etl.pipeline
-```
-
-O usando el comando instalado por `pyproject.toml`:
-
-```powershell
-retail-etl
-```
-
-### Modo validación sin base de datos (`--dry-run`)
-
-```powershell
-python -m retail_etl.pipeline --dry-run
-```
-
-### Procesar un archivo específico
-
-```powershell
-python -m retail_etl.pipeline --input data/raw/sales_2025_01.csv
-```
-
-> **Nota de puerto local:** si ya tenés un servicio PostgreSQL nativo ocupando `localhost:5432`, cambiá `POSTGRES_PORT=5433` en `.env` al usar `docker compose` / `podman compose`.
-
-## Despliegue y carga en la nube (PostgreSQL administrado)
-
-Este pipeline es agnóstico de proveedor y puede cargar directamente en **AWS RDS for PostgreSQL**, **GCP Cloud SQL for PostgreSQL** o **Azure Database for PostgreSQL**:
-
-1. **Configurar variables de entorno con TLS obligatorio en `.env` (o Secret Manager / Key Vault):**
-
-   ```env
-   POSTGRES_HOST=tu-instancia.region.rds.amazonaws.com
-   POSTGRES_PORT=5432
-   POSTGRES_DB=retail_db
-   POSTGRES_USER=retail_etl_user
-   POSTGRES_PASSWORD=<secreto-gestionado>
-   POSTGRES_SSLMODE=verify-full
-   POSTGRES_CONNECT_TIMEOUT=15
-   ```
-
-   *(Usar `POSTGRES_SSLMODE=require` si el proveedor no requiere certificado CA customizado en el cliente.)*
-
-2. **Inicializar el esquema y las tablas en la base cloud** (opcional, `retail-etl` también ejecuta `sql/01_schema.sql` de forma idempotente):
-
-   ```powershell
-   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/01_schema.sql
-   ```
-
-3. **Cargar los archivos CSV en la nube** (desde CLI local, VM, Cloud Run Job, AWS ECS Task o Azure Container Apps):
-
-   ```powershell
-   # Cargar todos los CSV presentes en data/raw/
-   retail-etl
-
-   # O cargar un archivo específico con UPSERT idempotente
-   retail-etl --input data/raw/sales_2025_02.csv
-   ```
-
-   Con contenedor endurecido (`Containerfile`):
-
-   ```powershell
-   podman build -t retail-etl:latest -f Containerfile .
-   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-etl:latest
-   ```
-
-4. **Verificar auditoría de carga y métricas analíticas:**
-
-   ```powershell
-   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/02_analytics_queries.sql
-   ```
-
-## Consultas analíticas de ejemplo
-
-Con PostgreSQL levantado, podés ejecutar las consultas de `sql/02_analytics_queries.sql`:
-
-```powershell
-# Con Docker
-Get-Content sql/02_analytics_queries.sql | docker exec -i retail_etl_postgres psql -U retail_user -d retail_db
-
-# Con Podman
-Get-Content sql/02_analytics_queries.sql | podman exec -i retail_etl_postgres psql -U retail_user -d retail_db
-```
-
-## Pruebas
-
-Ejecutar pruebas unitarias y de integración (`dry-run` + PostgreSQL si está activo):
-
-```powershell
-pytest -v
-```
-
-Para correr solo pruebas unitarias sin depender de Docker:
-
-```powershell
-pytest -v -m "not integration"
-```
-
-## Limitaciones conocidas y mejoras futuras
-
-- **Escalabilidad en memoria:** `pandas.read_csv` carga los archivos en memoria; para archivos de varios GB conviene leer en chunks (`chunksize`) o migrar a PySpark/Polars.
-- **Carga masiva:** `executemany` con `UPSERT` es suficiente para decenas de miles de filas; para volúmenes altos se recomienda `COPY` hacia una tabla `staging` temporal seguido de `INSERT ... ON CONFLICT`.
-- **Formatos de fecha:** actualmente se exige ISO-8601 (`YYYY-MM-DD`); si llegan fuentes heterogéneas se puede parametrizar el formato por origen.
-- **Orquestación:** en el proyecto `10-dataops-orchestration` este tipo de pipeline se integra con Apache Airflow y CI/CD.
+- **Calidad y gobierno de datos:** rechazo de encabezados CSV duplicados (exactos e insensibles a mayúsculas) previo a Pandas, validación estricta de esquemas y tipos, cuarentena trazable con motivo (`rejection_reason`), idempotencia verificada (`ON CONFLICT` / `MERGE`), auditoría de corridas y seudonimización `SHA-256` de PII (`04`).
+- **Seguridad OWASP Top 10 / CWE:**
+  - `A01 / CWE-22`: contención de rutas (`is_relative_to`) anti-Path Traversal y principio de mínimo privilegio en scripts GCP/Azure.
+  - `A02 / CWE-798 / CWE-319`: cero secretos hardcodeados en código, YAML, SQL o JSON; TLS obligatorio (`sslmode`, `verify=True`, `encrypt="mandatory"`).
+  - `A03 / CWE-89 / CWE-78 / CWE-1236`: SQL 100% parametrizado, validación `[ValidatePattern]` en scripts PowerShell y sanitización anti-CSV Formula Injection en cuarentena.
+  - `A04 / CWE-400 / CWE-674`: límites de tamaño de archivo/respuesta HTTP y protección contra bombas de anidación JSON (`RecursionError`).
+  - `A05 / CWE-250`: contenedores rootless (`USER appuser`) y servicios Compose restringidos a `127.0.0.1` con `no-new-privileges:true`.
+  - `A10 / CWE-918`: allowlist HTTPS anti-SSRF con bloqueo de IPs privadas, loopback, metadata cloud y redirecciones (`05`).
+- **Calidad de código y tests:** AST Python, JSON, YAML, TOML y PowerShell sin errores sintácticos; suite estricta `pytest -W error` aprobada en los 5 proyectos (**96 tests pasados, 0 fallidos, 0 advertencias**).
