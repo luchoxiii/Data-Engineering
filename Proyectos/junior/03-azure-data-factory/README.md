@@ -85,7 +85,7 @@ docker run --rm --env-file .env -v "${PWD}/data:/app/data" adf-pipeline:latest -
 
 ## Despliegue y carga en la nube (Microsoft Azure: ADLS Gen2 + ADF + Azure SQL)
 
-1. **Autenticarse y aprovisionar la infraestructura base endurecida (ADLS Gen2 con TLS 1.2, Key Vault con RBAC y ADF con Managed Identity):**
+1. **Autenticarse y aprovisionar la infraestructura base endurecida (ADLS Gen2 con TLS 1.2, Key Vault RBAC, ADF con Managed Identity y Azure SQL Entra-only):**
 
    ```powershell
    az login
@@ -93,10 +93,12 @@ docker run --rm --env-file .env -v "${PWD}/data:/app/data" adf-pipeline:latest -
      -ResourceGroup "rg-retail-adf-dev" `
      -StorageAccount "stretailadfdev01" `
      -DataFactoryName "adf-retail-dev-01" `
-     -KeyVaultName "kv-retail-adf-dev"
+     -KeyVaultName "kv-retail-adf-dev" `
+     -SqlServerName "sql-retail-adf-dev" `
+     -SqlDatabaseName "sqldb-retail-dw"
    ```
 
-2. **Subir el CSV de entrada a ADLS Gen2 (`landing/sales`) usando Entra ID (sin account keys):**
+2. **Subir el CSV de entrada (`data/source/sales_daily.csv`) a ADLS Gen2 (`landing/sales`) usando Entra ID (espere ~60 s tras asignar RBAC):**
 
    ```powershell
    az storage fs directory create `
@@ -106,8 +108,8 @@ docker run --rm --env-file .env -v "${PWD}/data:/app/data" adf-pipeline:latest -
      --auth-mode login
 
    az storage fs file upload `
-     --source "data/source/sales_2025_02_28.csv" `
-     --path "landing/sales/sales_2025_02_28.csv" `
+     --source "data/source/sales_daily.csv" `
+     --path "landing/sales/sales_daily.csv" `
      --file-system datalake `
      --account-name "stretailadfdev01" `
      --auth-mode login `
@@ -131,22 +133,32 @@ docker run --rm --env-file .env -v "${PWD}/data:/app/data" adf-pipeline:latest -
    GRANT EXECUTE ON SCHEMA::adf TO [adf-retail-dev-01];
    ```
 
-4. **Validar e importar los artefactos declarativos (`adf/`) en Azure Data Factory:**
-
-   - Ejecutar `adf-pipeline --validate-adf` antes de publicar para verificar integridad de referencias, TLS y ausencia de secretos.
-   - Conectar **ADF Studio → Manage → Git configuration** apuntando a este repositorio (o importar los JSON de `adf/linked_services/`, `adf/datasets/`, `adf/pipelines/` y `adf/triggers/` actualizando los placeholders `<STORAGE_ACCOUNT>`, `<KEY_VAULT>` y `<SQL_SERVER>`), y hacer clic en **Publish**.
-
-5. **Disparar una corrida parametrizada de carga y monitorear:**
+4. **Validar y desplegar automáticamente los artefactos declarativos (`adf/`) en Azure Data Factory:**
 
    ```powershell
+   adf-pipeline --validate-adf
+
+   .\scripts\deploy_adf_artifacts.ps1 `
+     -ResourceGroup "rg-retail-adf-dev" `
+     -DataFactoryName "adf-retail-dev-01" `
+     -StorageAccount "stretailadfdev01" `
+     -KeyVaultName "kv-retail-adf-dev" `
+     -SqlServerFqdn "sql-retail-adf-dev.database.windows.net" `
+     -SqlDatabaseName "sqldb-retail-dw"
+   ```
+
+5. **Disparar una corrida parametrizada de carga (formato JSON requerido por Azure CLI) y monitorear:**
+
+   ```powershell
+   $params = '{"targetContainer":"datalake","sourceFolderPath":"landing/sales","sourceFileName":"sales_daily.csv","processingDate":"2025-02-28"}'
    az datafactory pipeline create-run `
      --resource-group "rg-retail-adf-dev" `
      --factory-name "adf-retail-dev-01" `
      --name "pl_ingest_sales_to_sql" `
-     --parameters targetContainer=datalake sourceFolderPath=landing/sales sourceFileName=sales_2025_02_28.csv processingDate=2025-02-28
+     --parameters $params
    ```
 
-   Verificar los resultados en `adf.sales_curated` y `adf.pipeline_runs` ejecutando `sql/02_analytics_queries.sql` en Azure SQL.
+   Verificar los resultados en `adf.sales_curated`, `adf.sales_quarantine` y `adf.pipeline_runs` ejecutando `sql/02_analytics_queries.sql` en Azure SQL.
 
 6. **Limpieza total al terminar las pruebas:**
 

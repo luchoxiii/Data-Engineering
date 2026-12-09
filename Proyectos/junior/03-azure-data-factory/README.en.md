@@ -59,7 +59,7 @@ pytest -v
 
 ## Cloud Deployment & Data Loading (Microsoft Azure: ADLS Gen2 + ADF + Azure SQL)
 
-1. **Authenticate and provision hardened Azure infrastructure (ADLS Gen2 TLS 1.2, RBAC Key Vault, ADF with System-Assigned Managed Identity):**
+1. **Authenticate and provision hardened Azure infrastructure (ADLS Gen2 TLS 1.2, RBAC Key Vault, ADF with System-Assigned Managed Identity, and Entra-only Azure SQL):**
 
    ```powershell
    az login
@@ -67,7 +67,9 @@ pytest -v
      -ResourceGroup "rg-retail-adf-dev" `
      -StorageAccount "stretailadfdev01" `
      -DataFactoryName "adf-retail-dev-01" `
-     -KeyVaultName "kv-retail-adf-dev"
+     -KeyVaultName "kv-retail-adf-dev" `
+     -SqlServerName "sql-retail-adf-dev" `
+     -SqlDatabaseName "sqldb-retail-dw"
    ```
 
 2. **Upload landing CSVs to ADLS Gen2 (`landing/sales`) using Entra ID (`--auth-mode login`):**
@@ -80,8 +82,8 @@ pytest -v
      --auth-mode login
 
    az storage fs file upload `
-     --source "data/source/sales_2025_02_28.csv" `
-     --path "landing/sales/sales_2025_02_28.csv" `
+     --source "data/source/sales_daily.csv" `
+     --path "landing/sales/sales_daily.csv" `
      --file-system datalake `
      --account-name "stretailadfdev01" `
      --auth-mode login `
@@ -103,17 +105,29 @@ pytest -v
    GRANT EXECUTE ON SCHEMA::adf TO [adf-retail-dev-01];
    ```
 
-4. **Validate and deploy declarative ADF artifacts (`adf/`):**
-   Run `adf-pipeline --validate-adf`, connect **ADF Studio → Manage → Git configuration** (or deploy `adf/linked_services/`, `adf/datasets/`, `adf/pipelines/`, `adf/triggers/` with your resource names), and **Publish**.
-
-5. **Trigger a parameterized pipeline run and clean up afterwards:**
+4. **Validate and deploy declarative ADF artifacts (`adf/`) automatically via Azure CLI:**
 
    ```powershell
+   adf-pipeline --validate-adf
+
+   .\scripts\deploy_adf_artifacts.ps1 `
+     -ResourceGroup "rg-retail-adf-dev" `
+     -DataFactoryName "adf-retail-dev-01" `
+     -StorageAccount "stretailadfdev01" `
+     -KeyVaultName "kv-retail-adf-dev" `
+     -SqlServerFqdn "sql-retail-adf-dev.database.windows.net" `
+     -SqlDatabaseName "sqldb-retail-dw"
+   ```
+
+5. **Trigger a parameterized pipeline run (JSON format required by Azure CLI) and clean up afterwards:**
+
+   ```powershell
+   $params = '{"targetContainer":"datalake","sourceFolderPath":"landing/sales","sourceFileName":"sales_daily.csv","processingDate":"2025-02-28"}'
    az datafactory pipeline create-run `
      --resource-group "rg-retail-adf-dev" `
      --factory-name "adf-retail-dev-01" `
      --name "pl_ingest_sales_to_sql" `
-     --parameters targetContainer=datalake sourceFolderPath=landing/sales sourceFileName=sales_2025_02_28.csv processingDate=2025-02-28
+     --parameters $params
 
    # Remove all resources when finished
    .\scripts\cleanup_azure.ps1 -ResourceGroup "rg-retail-adf-dev"
