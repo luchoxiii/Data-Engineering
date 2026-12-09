@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "retail-data-warehouse"
+version = "1.0.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = { text = "MIT" }
+description = "Data Warehouse minorista en esquema estrella con cargas incrementales, KPIs BI y controles OWASP"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.2.0",
+    "psycopg[binary]>=3.1.18",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+retail-dw = "retail_dw.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "postgres: pruebas de integración contra PostgreSQL real",
+]
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"

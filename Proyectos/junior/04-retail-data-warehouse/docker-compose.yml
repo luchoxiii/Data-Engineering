@@ -1,0 +1,35 @@
+# Compatible con Podman Compose (`podman compose up -d`) y Docker Compose (`docker compose up -d`)
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: retail_dw_postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    pids_limit: 256
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-retail_dw}
+      POSTGRES_USER: ${POSTGRES_USER:-dw_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - retail_dw_pgdata:/var/lib/postgresql/data
+      - ./sql/01_star_schema_postgres.sql:/docker-entrypoint-initdb.d/01_star_schema_postgres.sql:ro
+      - ./sql/02_bi_views_and_queries.sql:/docker-entrypoint-initdb.d/02_bi_views_and_queries.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dw_user} -d ${POSTGRES_DB:-retail_dw}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  retail_dw_pgdata:
