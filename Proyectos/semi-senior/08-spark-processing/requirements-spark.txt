@@ -1,2 +1,0 @@
-# Dependencia opcional para ejecutar PySpark real (requiere JDK 11/17 o Containerfile.spark)
-pyspark>=3.5.0,<4.0.0

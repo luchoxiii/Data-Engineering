@@ -1,6 +1,0 @@
-customer_id,full_name,email,country,segment,signup_date
-CUST-001,Ana Martinez,ana.martinez@example.com,AR,Enterprise,2024-03-15
-CUST-002,Bruno Silva,bruno.silva@example.com,BR,SMB,2024-06-20
-CUST-003,Carla Gomez,carla.gomez@example.com,MX,Consumer,2024-08-10
-CUST-004,Diego Rojas,diego.rojas@example.com,CL,Enterprise,2024-11-05
-CUST-005,Elena Paz,elena.paz@example.com,CO,SMB,2025-01-02

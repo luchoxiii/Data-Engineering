@@ -1,6 +1,0 @@
-order_id,order_date,customer_id,product_id,channel,status,quantity,unit_price,discount_pct,updated_at
-BQ-2025-0002,2025-01-12,CUST-002,PROD-102,mobile,completed,2,180.00,5.0,2025-02-02T09:00:00Z
-BQ-2025-0006,2025-02-05,CUST-005,PROD-101,web,completed,1,990.00,0.0,2025-02-05T13:10:00Z
-BQ-2025-0007,2025-02-11,CUST-001,PROD-103,store,completed,2,310.00,10.0,2025-02-11T16:40:00Z
-BQ-2025-0008,2025-02-18,CUST-004,PROD-104,mobile,completed,4,55.00,5.0,2025-02-18T12:00:00Z
-BQ-2025-BAD3,2025-02-20,CUST-003,PROD-105,web,completed,1,130.00,150.0,2025-02-20T18:00:00Z

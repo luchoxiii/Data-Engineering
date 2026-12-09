@@ -1,8 +1,0 @@
-order_id,order_date,customer_id,customer_email,store_id,region,category,quantity,unit_price,discount_pct,status,notes
-DO-2025-0001,2025-03-01,CUST-101,ana.silva@retail.example,STR-01,LATAM_SOUTH,electronics,2,450.00,10.0,completed,standard_order
-DO-2025-0002,2025-03-01,CUST-102,luis.gomez@retail.example,STR-02,LATAM_NORTH,home,1,120.50,0.0,completed,express_delivery
-DO-2025-0003,2025-03-01,CUST-103,maria.lopez@retail.example,STR-01,LATAM_SOUTH,apparel,3,55.00,5.0,completed,promo_weekend
-DO-2025-0004,2025-03-01,CUST-104,carlos.ruiz@retail.example,STR-03,EUROPE,electronics,1,899.99,0.0,cancelled,customer_request
-DO-2025-0002,2025-03-01,CUST-102,luis.gomez@retail.example,STR-02,LATAM_NORTH,home,1,120.50,0.0,completed,duplicate_replay
-DO-2025-BAD1,2025-03-01,CUST-105,bad.row@retail.example,STR-01,LATAM_SOUTH,electronics,-2,100.00,0.0,completed,=CMD|' /C calc'!A0
-DO-2025-BAD2,2025-03-01,CUST-106,nan.row@retail.example,STR-02,LATAM_NORTH,home,1,NaN,0.0,completed,invalid_price

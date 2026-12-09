@@ -1,6 +1,0 @@
-product_id,product_name,category,brand,unit_cost,list_price
-PROD-101,Laptop Pro 14,Electronics,NovaTech,620.00,990.00
-PROD-102,Noise-Canceling Headset,Electronics,AudioCore,75.00,180.00
-PROD-103,Ergonomic Chair,Home Office,ErgoLine,140.00,310.00
-PROD-104,Standing Desk Mat,Home Office,ErgoLine,18.00,55.00
-PROD-105,Trail Running Shoes,Sports,ApexRun,48.00,130.00

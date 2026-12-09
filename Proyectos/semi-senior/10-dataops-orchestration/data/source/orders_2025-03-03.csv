@@ -1,6 +1,0 @@
-order_id,order_date,customer_id,customer_email,store_id,region,category,quantity,unit_price,discount_pct,status,notes
-DO-2025-0009,2025-03-03,CUST-102,luis.gomez@retail.example,STR-02,LATAM_NORTH,electronics,1,620.00,5.0,completed,loyalty_member
-DO-2025-0010,2025-03-03,CUST-111,paula.vera@retail.example,STR-04,NORTH_AMERICA,sports,2,95.00,0.0,completed,mobile_app
-DO-2025-0011,2025-03-03,CUST-112,mateo.gil@retail.example,STR-01,LATAM_SOUTH,home,3,64.00,10.0,completed,bundle_offer
-DO-2025-0012,2025-03-03,CUST-113,laura.sol@retail.example,STR-03,EUROPE,apparel,1,110.00,0.0,cancelled,payment_declined
-DO-2025-BAD4,2025-03-03,CUST-114,bad3@retail.example,STR-04,NORTH_AMERICA,home,1,Infinity,0.0,completed,@HYPERLINK("http://evil")

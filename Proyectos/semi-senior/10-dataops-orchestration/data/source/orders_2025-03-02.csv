@@ -1,6 +1,0 @@
-order_id,order_date,customer_id,customer_email,store_id,region,category,quantity,unit_price,discount_pct,status,notes
-DO-2025-0005,2025-03-02,CUST-101,ana.silva@retail.example,STR-01,LATAM_SOUTH,home,2,75.00,0.0,completed,repeat_buyer
-DO-2025-0006,2025-03-02,CUST-107,elena.diaz@retail.example,STR-04,NORTH_AMERICA,electronics,1,1250.00,15.0,completed,corporate_sale
-DO-2025-0007,2025-03-02,CUST-108,diego.paz@retail.example,STR-02,LATAM_NORTH,sports,4,42.00,5.0,completed,online_checkout
-DO-2025-0008,2025-03-02,CUST-109,sofia.rey@retail.example,STR-03,EUROPE,apparel,2,88.00,0.0,completed,store_pickup
-DO-2025-BAD3,2025-03-02,CUST-110,bad2@retail.example,STR-03,EUROPE,unknown_cat,1,50.00,150.0,completed,+SUM(1,2)

@@ -1,2 +1,0 @@
-[console_scripts]
-dataops-orchestrator = dataops_orchestration.pipeline:main
