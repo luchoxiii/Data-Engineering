@@ -1,33 +1,37 @@
-# Senior Projects — Data Engineering Portfolio (`11`–`13`)
+# Senior Projects — Data Engineering Portfolio (`11`–`15`)
 
 > **Idioma / Language:** [Español](README.md) | **English**
 
-Collection of **3 enterprise-grade (Senior-level)** Data Engineering platforms architected for multi-cloud production, low-latency streaming, and regulatory compliance (**AWS, Azure, GCP, and Databricks**): **Multi-Cloud Enterprise Lakehouse with Delta Lake + Apache Iceberg v2 (UniForm) & Terraform**, **Real-Time Fintech Platform with Apache Kafka + Apache Flink CEP + Delta Lake + BigQuery/Redshift**, and **Enterprise Data Governance & Quality Platform (Catalog, Great Expectations, Lineage, RBAC/ABAC, GDPR, Unity Catalog, Microsoft Purview, and GCP Dataplex)**.
+Collection of **5 enterprise-grade (Senior-level)** Data Engineering platforms architected for multi-cloud production, low-latency streaming, DevSecOps automation, and regulatory compliance (**AWS, Azure, GCP, and Databricks**): **Multi-Cloud Enterprise Lakehouse with Delta Lake + Apache Iceberg v2 (UniForm) & Terraform (`11`)**, **Real-Time Fintech Platform with Apache Kafka + Apache Flink CEP + Delta Lake + BigQuery/Redshift (`12`)**, **Enterprise Data Governance & Quality Platform (`13`)**, **DevSecOps & Infrastructure as Code (`14`)**, and **End-to-End Enterprise Data Platform (`15`)**.
 
-Every project features **optional native Rust acceleration** (`portfolio_fast_core` / `orjson` with transparent pure-Python fallback), **verified governance & compliance** (Deny-by-Default RBAC, PCI-DSS anti-PAN, dynamic PII masking, GDPR retention & purge, immutable audit logging, and lineage), **OWASP Top 10 / CWE** security controls, strict automated tests (`pytest -W error`: **74 passed, 0 failed, 0 warnings**), and **100% reproducibility on both Docker and Podman** via rootless OCI `Containerfile` definitions (`USER appuser`, UID `10001`).
+Implemented projects (`11`–`13`) feature **optional native Rust acceleration** (`portfolio_fast_core` / `orjson` with transparent pure-Python fallback), **verified governance & compliance** (Deny-by-Default RBAC, PCI-DSS anti-PAN, dynamic PII masking, GDPR retention & purge, immutable audit logging, and lineage), **OWASP Top 10 / CWE** security controls, strict automated tests (`pytest -W error`: **74 passed, 0 failed, 0 warnings**), and **100% reproducibility on both Docker and Podman** via rootless OCI `Containerfile` definitions (`USER appuser`, UID `10001`).
 
 ---
 
-## Architectural Map of the 3 Projects
+## Architectural Map of the 5 Projects
 
 ```mermaid
 flowchart TB
     P11["11. Multi-Cloud Lakehouse<br/>AWS S3 + Azure ADLS Gen2 + GCP GCS<br/>Delta Lake + Apache Iceberg v2 (UniForm) + Terraform + FinOps"]
     P12["12. Fintech Real-Time Platform<br/>Kafka KRaft + Apache Flink Stateful CEP + Delta Ledger<br/>BigQuery / Redshift + PCI-DSS Anti-PAN + Replay"]
     P13["13. Enterprise Data Governance<br/>Catalog + Glossary + Great Expectations + Lineage DAG<br/>RBAC/ABAC + GDPR Purge + Unity Catalog / Purview / Dataplex"]
+    P14["14. DevSecOps & Infrastructure as Code (Roadmap)<br/>Multi-Env Terraform (dev/staging/prod) + Kubernetes<br/>GitHub Actions SAST/SCA + Remote State Lock + Rollback"]
+    P15["15. End-to-End Enterprise Data Platform (Roadmap)<br/>Batch + Streaming (Kafka/Spark/Airflow/dbt) + Medallion Lakehouse<br/>APIs/BI/ML + Governance + Quality + Observability + IaC"]
 
-    P11 --> P12 --> P13
+    P11 --> P12 --> P13 --> P14 --> P15
 ```
 
 ---
 
 ## Comparison Matrix: What Each Project Does, Architecture Used, and Why
 
-| # | Project | What It Does | Architecture Used | Why This Architecture Was Chosen | Supported Clouds / Engines | Container / Local Orchestration |
-| :-: | :--- | :--- | :--- | :--- | :--- | :--- |
-| **11** | [11-multicloud-lakehouse](11-multicloud-lakehouse/README.en.md) | Unifies multi-cloud ingestion (AWS S3, Azure ADLS Gen2, GCP GCS) across Bronze/Silver/Gold layers with cross-cloud deduplication, Time Travel, federated RBAC catalog, FinOps TCO modeling, and Terraform IaC modules. | **Multi-Cloud Medallion Lakehouse + UniForm Open Table Formats** (single Parquet data file + parallel Delta Lake and Apache Iceberg v2 metadata). | Eliminates vendor lock-in and multi-cloud egress/storage duplication: writes Snappy Parquet once while exposing both Delta Lake and Iceberg v2 metadata governed through a centralized federated catalog. | **AWS (S3 + KMS + IAM)**, **Azure (ADLS Gen2 HNS + Entra ID)**, **GCP (GCS + SA)** + local PyArrow/SQLite WAL engine + **Terraform** | `Containerfile` (**Docker** & **Podman**) |
-| **12** | [12-fintech-realtime-platform](12-fintech-realtime-platform/README.en.md) | Processes tokenized financial transactions in real time with stateful fraud detection (4 rules + CEP), partition watermarks, PCI-safe DLQ, immutable Delta Lake ledger, idempotent replay, and analytical serving. | **Stateful Event-Driven Kappa Architecture** (Kafka KRaft → Flink CEP / RocksDB `EXACTLY_ONCE` → Delta Lake Ledger + BigQuery / Redshift Serving). | Delivers sub-millisecond local fraud scoring (`p95 ~0.15 ms`, `EXACTLY_ONCE` in Flink) while maintaining an immutable Delta Lake audit ledger to replay updated rules without duplicating transactions or alerts. | **Apache Kafka 3.8 KRaft**, **Apache Flink 1.19 (SQL + PyFlink)**, **GCP BigQuery**, **AWS Redshift** + local WAL/Delta engine | `Containerfile` + `compose.yaml` Kafka KRaft + Flink (**Docker** & **Podman**) |
-| **13** | [13-enterprise-data-governance](13-enterprise-data-governance/README.en.md) | Centralizes dataset inventory, business glossary, **Great Expectations** suites, dataset/column lineage, **RBAC/ABAC** dynamic PII masking, immutable audit logs, and **GDPR** retention purge. | **Data Governance Control Plane & Policy-as-Code** (declarative YAML metadata + DQ engine + Deny-by-Default RBAC + Unity Catalog / Purview / Dataplex blueprints). | Turns data governance into version-controlled, CI/CD-verified, multi-cloud portable code—enforcing auditable compliance (GDPR/SOX) and active PII protection before data reaches BI consumers. | **Databricks Unity Catalog**, **Microsoft Purview (Azure)**, **GCP Dataplex AutoDQ**, **dbt** + local SQLite WAL engine | `Containerfile` (**Docker** & **Podman**) |
+| # | Project | Status | What It Does | Architecture Used | Why This Architecture Was Chosen | Supported Clouds / Engines | Container / Local Orchestration |
+| :-: | :--- | :---: | :--- | :--- | :--- | :--- | :--- |
+| **11** | [11-multicloud-lakehouse](11-multicloud-lakehouse/README.en.md) | ✅ Implemented | Unifies multi-cloud ingestion (AWS S3, Azure ADLS Gen2, GCP GCS) across Bronze/Silver/Gold layers with cross-cloud deduplication, Time Travel, federated RBAC catalog, FinOps TCO modeling, and Terraform IaC modules. | **Multi-Cloud Medallion Lakehouse + UniForm Open Table Formats** (single Parquet data file + parallel Delta Lake and Apache Iceberg v2 metadata). | Eliminates vendor lock-in and multi-cloud egress/storage duplication: writes Snappy Parquet once while exposing both Delta Lake and Iceberg v2 metadata governed through a centralized federated catalog. | **AWS (S3 + KMS + IAM)**, **Azure (ADLS Gen2 HNS + Entra ID)**, **GCP (GCS + SA)** + local PyArrow/SQLite WAL engine + **Terraform** | `Containerfile` (**Docker** & **Podman**) |
+| **12** | [12-fintech-realtime-platform](12-fintech-realtime-platform/README.en.md) | ✅ Implemented | Processes tokenized financial transactions in real time with stateful fraud detection (4 rules + CEP), partition watermarks, PCI-safe DLQ, immutable Delta Lake ledger, idempotent replay, and analytical serving. | **Stateful Event-Driven Kappa Architecture** (Kafka KRaft → Flink CEP / RocksDB `EXACTLY_ONCE` → Delta Lake Ledger + BigQuery / Redshift Serving). | Delivers sub-millisecond local fraud scoring (`p95 ~0.15 ms`, `EXACTLY_ONCE` in Flink) while maintaining an immutable Delta Lake audit ledger to replay updated rules without duplicating transactions or alerts. | **Apache Kafka 3.8 KRaft**, **Apache Flink 1.19 (SQL + PyFlink)**, **GCP BigQuery**, **AWS Redshift** + local WAL/Delta engine | `Containerfile` + `compose.yaml` Kafka KRaft + Flink (**Docker** & **Podman**) |
+| **13** | [13-enterprise-data-governance](13-enterprise-data-governance/README.en.md) | ✅ Implemented | Centralizes dataset inventory, business glossary, **Great Expectations** suites, dataset/column lineage, **RBAC/ABAC** dynamic PII masking, immutable audit logs, and **GDPR** retention purge. | **Data Governance Control Plane & Policy-as-Code** (declarative YAML metadata + DQ engine + Deny-by-Default RBAC + Unity Catalog / Purview / Dataplex blueprints). | Turns data governance into version-controlled, CI/CD-verified, multi-cloud portable code—enforcing auditable compliance (GDPR/SOX) and active PII protection before data reaches BI consumers. | **Databricks Unity Catalog**, **Microsoft Purview (Azure)**, **GCP Dataplex AutoDQ**, **dbt** + local SQLite WAL engine | `Containerfile` (**Docker** & **Podman**) |
+| **14** | `14-devsecops-iac` | 🗓️ Planned | Automates secure multi-environment (`dev`, `staging`, `prod`) data platform provisioning with modular **Terraform**, **Kubernetes**, SAST/SCA scanning, cloud secret managers, locked remote state, and CI/CD approvals. | **DevSecOps & GitOps IaC** (`Git → PR → CI/SAST/SCA → Terraform Plan → Approval → Terraform Apply → Deployed Platform`). | Eliminates manual configuration drift, embeds shift-left security checks on every Pull Request, guarantees auditable multi-environment deployments, and formalizes rollback/recovery workflows. | **Terraform**, **Kubernetes**, **GitHub Actions**, **AWS / Azure / GCP** (Secret Manager / KMS / RBAC) | `Containerfile` + **Kubernetes** manifests (**Docker** & **Podman**) |
+| **15** | `15-enterprise-data-platform` | 🗓️ Planned | Integrates end-to-end batch and streaming ingestion, Medallion Data Lake/Lakehouse storage, transformation, orchestration, governance, observability, SLA alerts, APIs/BI, and IaC deployment. | **Unified Enterprise Data Platform (Lambda/Kappa + Medallion + DataOps + Governance + IaC)**. | Consolidates every portfolio pattern (heterogeneous ingestion, batch & streaming compute, quality, security, observability, FinOps, and recovery) into one production reference platform under measurable SLAs/SLOs. | **AWS / Azure / GCP**, **Apache Spark**, **Apache Airflow**, **dbt**, **Apache Kafka**, **Terraform**, **BI** | `Containerfile` + `compose.yaml` (**Docker** & **Podman**) |
 
 ---
 
@@ -58,6 +62,14 @@ flowchart TB
   - Production blueprints & deployable automation via `scripts/deploy_governance.ps1` (`-DryRun` or live execution): **Databricks Unity Catalog** (`CREATE TABLE IF NOT EXISTS` + `SET MASK` including `etl_service_principals` and `privacy_officer` + `SET TAGS` + `GRANT`), **Microsoft Purview** (Entra ID), and **GCP Dataplex AutoDQ**, plus real SDK wiring for `GOVERNANCE_MODE=cloud`.
 - **Primary CLI:** `governance-platform` (`--validate-governance`, `--lineage orders_silver`, `--purge-expired crm_customers_raw --role privacy_officer`, `--json-summary`).
 
+### 14. DevSecOps & Infrastructure as Code (`14-devsecops-iac` — Planned)
+- **Goal:** Automate secure data platform deployments via multi-environment **Terraform** modules (`dev`, `staging`, `prod`), **Kubernetes**, hardened OCI containers, and **GitHub Actions** workflows enforcing static analysis (SAST), dependency/container scanning (SCA), and manual approval gates before `terraform apply`.
+- **Planned Deliverables:** modular IaC with locked remote state backend, least-privilege RBAC policies, cloud secret manager integrations, DevSecOps CI/CD workflows, security scan reports, and rollback/recovery runbook.
+
+### 15. End-to-End Enterprise Data Platform (`15-enterprise-data-platform` — Planned)
+- **Goal:** Integrate heterogeneous batch and streaming ingestion, Medallion Data Lake / Lakehouse storage (`Bronze → Silver → Gold`), **Spark** / **Kafka** / **dbt** processing, **Apache Airflow** orchestration, data governance/quality/auditing, SLA/SLO observability, analytical serving (APIs/BI/ML), and automated **Terraform** IaC deployment.
+- **Planned Deliverables:** deployable end-to-end platform, IaC infrastructure, batch & streaming pipelines, load & disaster-recovery tests, operational dashboards, and FinOps TCO analysis.
+
 ---
 
 ## Multi-Cloud Compatibility Matrix
@@ -67,18 +79,20 @@ flowchart TB
 | **11-multicloud-lakehouse** | S3 + KMS + IAM + Terraform | Unity Catalog / Delta UniForm | ADLS Gen2 (HNS) + Entra ID + Terraform | GCS + SA + Terraform | PyArrow + Delta/Iceberg v2 + SQLite WAL |
 | **12-fintech-realtime-platform** | Redshift + Kafka/MSK | Delta Lake Ledger | — | BigQuery + DDL/BI | Kafka KRaft + Flink Compose / Local WAL engine |
 | **13-enterprise-data-governance** | — | Unity Catalog (`SET MASK` + RBAC) | Microsoft Purview (Entra ID) | GCP Dataplex AutoDQ | Local Catalog/DQ/RBAC/GDPR SQLite WAL |
+| **14-devsecops-iac** *(Roadmap)* | EKS + S3 State + KMS + IAM | — | AKS + Key Vault + Entra ID | GKE + Secret Manager + IAM | Terraform validate + SAST/Policy + Docker/Podman |
+| **15-enterprise-data-platform** *(Roadmap)* | S3 + EMR/MSK + MWAA + Terraform | Medallion Lakehouse | ADLS Gen2 + AKS + Purview | GCS + Dataflow + BigQuery + Composer | Local Docker/Podman Compose stack |
 
 ---
 
 ## Reproducibility with Docker and Podman
 
-All 3 Senior projects include an **OCI-standard `Containerfile`** using fully-qualified image references (`docker.io/...`), compatible without modification in both **Docker** and **Podman**, executing as a **non-root user (`appuser`, UID `10001`)**. Additionally:
+All implemented Senior projects include an **OCI-standard `Containerfile`** using fully-qualified image references (`docker.io/...`), compatible without modification in both **Docker** and **Podman**, executing as a **non-root user (`appuser`, UID `10001`)**. Additionally:
 - `12-fintech-realtime-platform` provides a hardened `compose.yaml` running **Apache Kafka 3.8.1 KRaft** (dual host/internal listeners) + **Apache Flink 1.19** (`127.0.0.1`, `cap_drop: ALL`, `no-new-privileges:true`, RocksDB `EXACTLY_ONCE`).
 - Every project automatically detects native Rust acceleration (`portfolio_fast_core` and `orjson`) and falls back transparently to pure Python on any Linux/ARM container without native libraries.
 
 ### Equivalent Commands (Docker vs Podman)
 
-From any of the 3 project folders (`11-multicloud-lakehouse` through `13-enterprise-data-governance`):
+From any implemented project folder (`11-multicloud-lakehouse` through `13-enterprise-data-governance`):
 
 ```bash
 # 1. Create local environment file (never commit .env)
@@ -120,12 +134,14 @@ podman compose up -d
 
 ## Quality Verification & Test Results
 
-| Project | Tests (`pytest -W error`) | Static & Governance Validation | SAST & Compliance |
-| :--- | :---: | :--- | :---: |
-| **11-multicloud-lakehouse** | **24 passed** | `multicloud-lakehouse --validate-multicloud` OK (11 checks, 4 Terraform modules) | 0 findings |
-| **12-fintech-realtime-platform** | **29 passed** | `fintech-platform --validate-fintech` OK (11 checks, Flink/Kafka/PCI-DSS) | 0 findings |
-| **13-enterprise-data-governance** | **21 passed** | `governance-platform --validate-governance` OK (13 checks, UC/Purview/Dataplex/GDPR) | 0 findings |
-| **Senior Total (`11`–`13`)** | **74 passed, 0 failed** | **3/3 `.ps1` scripts verified via PowerShell AST** | **0 findings** |
+| Project | Status | Tests (`pytest -W error`) | Static & Governance Validation | SAST & Compliance |
+| :--- | :---: | :---: | :--- | :---: |
+| **11-multicloud-lakehouse** | ✅ Implemented | **24 passed** | `multicloud-lakehouse --validate-multicloud` OK (11 checks, 4 Terraform modules) | 0 findings |
+| **12-fintech-realtime-platform** | ✅ Implemented | **29 passed** | `fintech-platform --validate-fintech` OK (11 checks, Flink/Kafka/PCI-DSS) | 0 findings |
+| **13-enterprise-data-governance** | ✅ Implemented | **21 passed** | `governance-platform --validate-governance` OK (13 checks, UC/Purview/Dataplex/GDPR) | 0 findings |
+| **14-devsecops-iac** | 🗓️ Planned | *Pending implementation* | Multi-env Terraform + SAST/SCA + Kubernetes + GitHub Actions | — |
+| **15-enterprise-data-platform** | 🗓️ Planned | *Pending implementation* | End-to-end enterprise platform (Batch + Streaming + Governance + IaC) | — |
+| **Verified Senior Total (`11`–`13`)** | **3/5 active** | **74 passed, 0 failed** | **3/3 `.ps1` scripts verified via PowerShell AST** | **0 findings** |
 
 ---
 
