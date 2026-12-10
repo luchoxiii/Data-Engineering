@@ -1,7 +1,0 @@
-order_id,order_date,customer_id,customer_email,region,category,quantity,unit_price,discount_pct,currency,status,updated_at,notes
-MC-2025-0008,2025-03-01,CUST-GCP-01,hugo.diaz@latamshop.example,LATAM,analytics_license,3,520.00,0.0,USD,completed,2025-03-01T13:10:00Z,gcs_latam_feed
-MC-2025-0009,2025-03-02,CUST-GCP-02,ines.morales@latamshop.example,LATAM,data_governance,1,1800.00,10.0,USD,completed,2025-03-02T10:05:00Z,gcs_enterprise
-MC-2025-0010,2025-03-02,CUST-GCP-03,jorge.paz@latamshop.example,LATAM,cloud_hardware,2,640.00,5.0,USD,completed,2025-03-02T16:30:00Z,gcs_partner
-MC-2025-0011,2025-03-02,CUST-GCP-04,karla.sol@apac.example,APAC,security_suite,1,490.00,0.0,USD,completed,2025-03-02T17:45:00Z,gcs_apac_mobile
-MC-2025-BAD3,2025-03-02,CUST-GCP-98,nan.gcp@latamshop.example,LATAM,cloud_hardware,1,NaN,0.0,USD,completed,2025-03-02T18:00:00Z,nan_price
-MC-2025-BAD4,2025-03-02,null,sentinel.gcp@latamshop.example,LATAM,cloud_hardware,1,100.00,0.0,USD,completed,2025-03-02T18:05:00Z,"+SUM(1,2)"
