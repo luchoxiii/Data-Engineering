@@ -1,0 +1,35 @@
+# Variante con OpenJDK + PySpark 3.5 real para ejecutar `--engine spark` en Podman o Docker (OWASP A05)
+FROM docker.io/library/python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    JAVA_HOME=/usr/lib/jvm/default-java \
+    PYSPARK_PYTHON=python3 \
+    PYSPARK_DRIVER_PYTHON=python3 \
+    SPARK_LOCAL_IP=127.0.0.1 \
+    JDK_JAVA_OPTIONS="--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
+
+WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends default-jre-headless procps && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --gid 10001 appuser && \
+    useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser
+
+COPY pyproject.toml requirements.txt requirements-spark.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-spark.txt
+
+COPY src ./src
+COPY notebooks ./notebooks
+COPY scripts ./scripts
+
+RUN pip install --no-cache-dir --no-deps . && \
+    mkdir -p /app/data/generated /app/data/output_parquet /app/data/quarantine && \
+    chown -R appuser:appuser /app
+
+USER appuser
+
+ENTRYPOINT ["spark-benchmark"]
+CMD ["--engine", "spark", "--parquet-codec", "snappy", "--json-summary"]

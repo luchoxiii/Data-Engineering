@@ -1,0 +1,49 @@
+{
+  "name": "08-spark-processing-distributed-benchmark",
+  "max_concurrent_runs": 1,
+  "timeout_seconds": 3600,
+  "tags": {
+    "owner": "data-platform-team",
+    "project": "08-spark-processing",
+    "domain": "retail",
+    "governance": "unity-catalog"
+  },
+  "tasks": [
+    {
+      "task_key": "distributed_spark_benchmark",
+      "max_retries": 2,
+      "min_retry_interval_millis": 60000,
+      "timeout_seconds": 3000,
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/sp-data-engineering/Data-Engineering/Proyectos/projects/semi-senior/08-spark-processing/notebooks/01_distributed_spark_benchmark",
+        "source": "WORKSPACE",
+        "base_parameters": {
+          "input_base": "abfss://raw@stdatalake.dfs.core.windows.net/retail",
+          "output_base": "abfss://curated@stdatalake.dfs.core.windows.net/orders_analytics",
+          "quarantine_base": "abfss://quarantine@stdatalake.dfs.core.windows.net/orders_rejected",
+          "salt_buckets": "8"
+        }
+      },
+      "new_cluster": {
+        "spark_version": "15.4.x-scala2.12",
+        "node_type_id": "Standard_DS3_v2",
+        "num_workers": 2,
+        "data_security_mode": "SINGLE_USER",
+        "single_user_name": "sp-data-engineering",
+        "enable_elastic_disk": true,
+        "spark_conf": {
+          "spark.sql.adaptive.enabled": "true",
+          "spark.sql.adaptive.skewJoin.enabled": "true",
+          "spark.sql.ansi.enabled": "true",
+          "spark.sql.sources.partitionOverwriteMode": "dynamic",
+          "spark.sql.parquet.compression.codec": "snappy"
+        },
+        "custom_tags": {
+          "owner": "data-platform-team",
+          "cost_center": "data-engineering",
+          "classification": "confidential_pseudonymized"
+        }
+      }
+    }
+  ]
+}
