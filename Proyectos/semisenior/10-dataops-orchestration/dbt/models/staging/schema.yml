@@ -1,0 +1,38 @@
+version: 2
+
+models:
+  - name: stg_orders
+    description: "Pedidos estandarizados, deduplicados y validados desde raw.orders_landing."
+    meta:
+      owner: "data-platform-team"
+      data_steward: "privacy-governance"
+      classification: "confidential_pseudonymized"
+      pii: true
+      retention_days: 365
+    columns:
+      - name: order_id
+        tests:
+          - not_null
+          - unique
+      - name: order_date
+        tests:
+          - not_null
+      - name: customer_email_sha
+        description: "Hash SHA-256 determinístico del correo del cliente (protección PII)."
+        meta:
+          pii_classification: "pseudonymized_sha256"
+      - name: region
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["LATAM_SOUTH", "LATAM_NORTH", "NORTH_AMERICA", "EUROPE"]
+      - name: category
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["electronics", "home", "apparel", "sports"]
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["completed", "cancelled"]

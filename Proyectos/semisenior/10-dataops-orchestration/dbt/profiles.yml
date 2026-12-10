@@ -1,0 +1,27 @@
+# Credenciales exclusivamente vía variables de entorno (OWASP A02/A05 — cero secretos en el repo)
+# Soporta PostgreSQL local (dev) y cloud administrado AWS RDS / Azure PostgreSQL / GCP Cloud SQL (prod).
+retail_dataops:
+  target: "{{ env_var('DBT_TARGET', 'dev') }}"
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('POSTGRES_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('POSTGRES_PORT', '5432') | int }}"
+      user: "{{ env_var('POSTGRES_USER', 'dataops_user') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'retail_dataops') }}"
+      schema: staging
+      sslmode: "{{ env_var('POSTGRES_SSLMODE', 'prefer') }}"
+      connect_timeout: "{{ env_var('POSTGRES_CONNECT_TIMEOUT', '10') | int }}"
+      threads: 4
+    prod:
+      type: postgres
+      host: "{{ env_var('POSTGRES_HOST') }}"
+      port: "{{ env_var('POSTGRES_PORT', '5432') | int }}"
+      user: "{{ env_var('POSTGRES_USER') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'retail_dataops') }}"
+      schema: staging
+      sslmode: "{{ env_var('POSTGRES_SSLMODE', 'require') }}"
+      connect_timeout: "{{ env_var('POSTGRES_CONNECT_TIMEOUT', '15') | int }}"
+      threads: 8
