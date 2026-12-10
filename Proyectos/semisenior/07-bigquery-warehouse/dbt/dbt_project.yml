@@ -1,0 +1,41 @@
+name: "retail_bigquery_warehouse"
+version: "1.0.0"
+config-version: 2
+
+profile: "retail_bigquery_warehouse"
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  retail_bigquery_warehouse:
+    +labels:
+      owner: "data-platform-team"
+      domain: "retail"
+      managed_by: "dbt"
+    staging:
+      +schema: staging_retail
+      +materialized: view
+      +tags: ["staging", "daily"]
+      +labels:
+        classification: "confidential_pseudonymized"
+    intermediate:
+      +schema: staging_retail
+      +materialized: view
+      +tags: ["intermediate", "daily"]
+      +labels:
+        classification: "confidential_pseudonymized"
+    marts:
+      +schema: marts_retail
+      +materialized: table
+      +tags: ["marts", "bi", "looker_studio"]
+      +labels:
+        classification: "internal_analytics"

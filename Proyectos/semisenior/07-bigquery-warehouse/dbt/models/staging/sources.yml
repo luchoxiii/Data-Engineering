@@ -1,0 +1,29 @@
+version: 2
+
+sources:
+  - name: raw_retail
+    description: "Tablas crudas cargadas desde Cloud Storage (GCS) hacia BigQuery en el dataset raw_retail."
+    database: "{{ env_var('GCP_PROJECT_ID', 'demo-retail-bq-07') }}"
+    schema: "{{ env_var('BQ_RAW_DATASET', 'raw_retail') }}"
+    tables:
+      - name: raw_customers
+        description: "Maestro crudo de clientes cargado desde gs://<bucket>/raw/customers/."
+        columns:
+          - name: customer_id
+            description: "Identificador de negocio del cliente."
+          - name: email
+            description: "Correo electrónico en origen (se pseudonimiza con SHA-256 en staging)."
+      - name: raw_products
+        description: "Catálogo crudo de productos cargado desde gs://<bucket>/raw/products/."
+        columns:
+          - name: product_id
+            description: "SKU único del producto."
+      - name: raw_orders
+        description: "Lotes crudos de pedidos cargados desde gs://<bucket>/raw/orders/."
+        loaded_at_field: "SAFE_CAST(updated_at AS TIMESTAMP)"
+        freshness:
+          warn_after: { count: 24, period: hour }
+          error_after: { count: 72, period: hour }
+        columns:
+          - name: order_id
+            description: "Identificador único del pedido."
