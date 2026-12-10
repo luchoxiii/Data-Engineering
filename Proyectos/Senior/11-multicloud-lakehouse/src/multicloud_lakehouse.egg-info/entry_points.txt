@@ -1,0 +1,2 @@
+[console_scripts]
+multicloud-lakehouse = multicloud_lakehouse.pipeline:main

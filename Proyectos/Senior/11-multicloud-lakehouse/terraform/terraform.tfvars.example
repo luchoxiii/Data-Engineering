@@ -1,0 +1,11 @@
+# Ejemplo de variables Terraform (copiar a terraform.tfvars — NO commitear secretos reales)
+environment                = "prod"
+aws_region                 = "us-east-1"
+aws_bucket_name            = "enterprise-lakehouse-aws-raw-001"
+azure_location             = "eastus2"
+azure_resource_group_name  = "rg-multicloud-lakehouse-prod"
+azure_storage_account_name = "stlakehouseazprod01"
+gcp_project_id             = "enterprise-lakehouse-prod"
+gcp_region                 = "us-central1"
+gcp_bucket_name            = "enterprise-lakehouse-gcp-raw-001"
+catalog_name               = "enterprise_multicloud_catalog"
