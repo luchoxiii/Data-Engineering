@@ -1,0 +1,5 @@
+# Dependencias opcionales para Kafka real y GCP (Pub/Sub + Dataflow Apache Beam + BigQuery)
+confluent-kafka>=2.5.0,<3.0.0
+apache-beam[gcp]>=2.59.0,<3.0.0
+google-cloud-pubsub>=2.23.0,<3.0.0
+google-cloud-bigquery>=3.25.0,<4.0.0

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://data-engineering-portfolio.local/schemas/order_event.v1.json",
+  "title": "RetailOrderStreamEvent",
+  "description": "Contrato canónico v1.0 de eventos de pedidos minoristas para Kafka / Google Pub/Sub / Dataflow / BigQuery.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "event_type",
+    "order_id",
+    "customer_id",
+    "store_id",
+    "region",
+    "currency",
+    "amount",
+    "event_ts",
+    "schema_version"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 64,
+      "description": "Identificador único del evento para deduplicación idempotente."
+    },
+    "event_type": {
+      "type": "string",
+      "enum": ["order_created", "payment_captured", "order_cancelled", "refund_issued"]
+    },
+    "order_id": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 64
+    },
+    "customer_id": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 64
+    },
+    "store_id": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 32,
+      "description": "Clave de partición en Kafka / Pub/Sub ordering key."
+    },
+    "region": {
+      "type": "string",
+      "enum": ["LATAM_SOUTH", "LATAM_NORTH", "NORTH_AMERICA", "EUROPE"]
+    },
+    "currency": {
+      "type": "string",
+      "enum": ["USD", "EUR", "ARS", "BRL", "MXN"]
+    },
+    "amount": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1000000
+    },
+    "event_ts": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp UTC ISO-8601 en event-time (usado para ventanas tumbling y watermark)."
+    },
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 200
+    }
+  }
+}

@@ -1,0 +1,12 @@
+python-dotenv<2.0.0,>=1.0.1
+
+[dev]
+pytest<10.0.0,>=8.3.0
+
+[gcp]
+apache-beam[gcp]<3.0.0,>=2.59.0
+google-cloud-pubsub<3.0.0,>=2.23.0
+google-cloud-bigquery<4.0.0,>=3.25.0
+
+[kafka]
+confluent-kafka<3.0.0,>=2.5.0
