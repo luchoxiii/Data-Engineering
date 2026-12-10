@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "databricks-lakehouse"
+version = "1.0.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = { text = "MIT" }
+description = "Arquitectura Lakehouse Medallion (Bronze/Silver/Gold) con Delta Lake, Unity Catalog y controles OWASP"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "deltalake>=0.18.0",
+    "pyarrow>=16.0.0",
+    "pandas>=2.2.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+lakehouse-etl = "lakehouse.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"

@@ -1,0 +1,9 @@
+order_id,order_date,customer_id,customer_email,product_id,category,channel,region,quantity,unit_price,discount_pct,status
+LK-2025-0001,2025-01-04,CUST-01,ana.lopez@example.com,SKU-101,electronics,web,AMBA,2,120.00,10,COMPLETED
+LK-2025-0002,2025-01-07,CUST-02,bruno.diaz@example.com,SKU-201,home,mobile,Centro,1,240.00,0,COMPLETED
+LK-2025-0003,2025-01-12,CUST-03,carla.ruiz@example.com,SKU-301,sports,store,Litoral,3,85.00,5,COMPLETED
+LK-2025-0004,2025-01-18,CUST-01,ana.lopez@example.com,SKU-102,electronics,web,AMBA,1,399.00,15,COMPLETED
+LK-2025-0004,2025-01-18,CUST-01,ana.lopez@example.com,SKU-102,electronics,web,AMBA,1,399.00,15,COMPLETED
+LK-2025-0005,fecha-mala,CUST-04,diego.paz@example.com,SKU-201,home,web,Cuyo,1,240.00,0,COMPLETED
+LK-2025-0006,2025-01-24,CUST-05,elena.gil@example.com,SKU-301,sports,mobile,AMBA,-2,85.00,0,COMPLETED
+LK-2025-0007,2025-01-29,CUST-02,bruno.diaz@example.com,SKU-101,electronics,store,Centro,1,120.00,0,CANCELLED
