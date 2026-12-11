@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neo4j-retail-graph"
+version = "0.1.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = { text = "MIT" }
+description = "Modelado de compras retail en grafo Neo4j 5 + GDS: similitud de Jaccard, comunidades Louvain, PageRank y recomendaciones Top-N."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-dotenv>=1.0.1,<2.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+]
+
+[project.optional-dependencies]
+neo4j = [
+    "neo4j>=5.20.0,<6.0.0",
+]
+rust = [
+    "orjson>=3.10.0,<4.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[project.scripts]
+retail-graph = "retail_graph.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"

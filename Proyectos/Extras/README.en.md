@@ -41,7 +41,7 @@ flowchart TB
 | **18** | `advanced/18-financial-warehouse` | Advanced (DW) | 🗓️ Roadmap | Dimensional financial DW with S3 `COPY`, Spectrum external queries, and `DISTKEY`/`SORTKEY` tuning. | **Cloud Analytical DW (S3 → Redshift COPY → Star Schema → Spectrum/BI)**. | Amazon Redshift, S3, Spectrum, SQL, BI |
 | **19** | `advanced/19-ml-feature-engineering` | Advanced (MLOps) | 🗓️ Roadmap | Distributed RFM/temporal feature pipeline preventing data leakage into a Feature Store. | **Distributed Feature Pipeline (S3 → EMR/Spark → SageMaker Feature Store → ML)**. | AWS EMR, Apache Spark, PySpark, Feature Store |
 | **20** | `advanced/20-enterprise-capstone` | Advanced (Capstone) | 🗓️ Roadmap | End-to-end enterprise platform combining batch, streaming, DW, IaC, CI/CD, and monitoring. | **Unified Enterprise Platform (Batch/Stream → Lakehouse → DW → BI + IaC/CI/CD)**. | AWS/Azure/GCP, Spark, Kafka, Airflow, dbt, Terraform |
-| **21** | `data-science/21-neo4j-retail-graph` | Specialization (Graphs) | 🗓️ Roadmap | Purchase graph modeling, Jaccard product recommendations, and Louvain community detection. | **Graph Analytics Pipeline (Idempotent ETL → Neo4j 5 → GDS Jaccard/Louvain)**. | Neo4j 5, Cypher, Graph Data Science, Python, Pandas |
+| **21** | [data-science/21-neo4j-retail-graph](data-science/21-neo4j-retail-graph/README.en.md) | Specialization (Graphs) | ✅ Implemented | Purchase graph modeling, hybrid Jaccard/Cross-Sell/PageRank recommendations, and Louvain communities (`19 passed`). | **Graph Analytics Pipeline (Idempotent ETL → Neo4j 5 → GDS Jaccard/Louvain/PageRank)**. | Neo4j 5, Cypher, Graph Data Science, Python, Rust |
 | **22** | `data-science/22-graphrag-neo4j` | Specialization (AI/Graphs) | 🗓️ Roadmap | Multi-hop QA combining vector search and an LLM-extracted knowledge graph with citations. | **Hybrid GraphRAG (Validated LLM Extraction → Neo4j Vector + Graph → Retrieval)**. | Neo4j Vector Index, Python, LLM, `sentence-transformers` |
 | **23** | `snowflake/23-snowflake-elt` | Semi-Senior (Cloud DW) | 🗓️ Roadmap | Incremental Snowflake ELT using `COPY INTO`, Streams, Tasks, quarantine, and Dynamic Tables. | **Modern Cloud ELT (Stage → COPY INTO → Streams/Tasks → Quarantine + Dynamic Tables)**. | Snowflake, SQL, Python (`snowflake-connector-python`) |
 | **24** | `finanzas/24-market-risk-backtesting` | Vertical (Finance) | 🗓️ Roadmap | Price DQ, VaR/CVaR/drawdown calculation, zero look-ahead backtesting, and Kupiec test. | **Quant Risk & Backtesting Pipeline (Validation → Parquet Series → VaR/Kupiec Engine)**. | Python, Pandas, NumPy, SciPy, Parquet |
@@ -61,12 +61,14 @@ projects/extras/
 ├── LICENSE
 ├── advanced/          # 16–20: E-Commerce, IoT, Financial DW, ML Features, Capstone
 ├── snowflake/         # 23: Incremental Snowflake ELT
-├── data-science/      # 21, 22, 25: Neo4j Graph, GraphRAG, NLP Tickets
+├── data-science/      # 21 (✅ Implemented), 22, 25: Neo4j Graph, GraphRAG, NLP Tickets
 ├── finanzas/          # 24: Market Risk & Backtesting
 ├── geoespacial/       # 26: GIS & GeoParquet
 ├── energia/           # 27: Oil & Gas Decline Curves
 └── mineria/           # 28: Geostatistics & Mining Grade Model
 ```
+
+- **Data Science Specialization Guide (`21`, `22`, `25`):** [English](data-science/README.en.md) | [Español](data-science/README.md) | [MIT License](data-science/LICENSE)
 
 ---
 
