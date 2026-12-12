@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "graphrag-neo4j"
+version = "0.1.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = { text = "MIT" }
+description = "Hybrid GraphRAG con Neo4j 5 Vector Index + Knowledge Graph: extracción validada, retrieval multi-salto con citas verificables y evaluación Vector-Only vs Hybrid GraphRAG."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-dotenv>=1.0.1,<2.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+]
+
+[project.optional-dependencies]
+neo4j = [
+    "neo4j>=5.20.0,<6.0.0",
+]
+embeddings = [
+    "sentence-transformers>=3.0.0,<5.0.0",
+]
+rust = [
+    "orjson>=3.10.0,<4.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[project.scripts]
+graphrag-neo4j = "graphrag_neo4j.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"

@@ -1,0 +1,34 @@
+# Stack local endurecido (OWASP A05): Neo4j 5.26 Community con soporte nativo Vector Index (sin plugins externos).
+# Compatible con Docker y Podman (imagen FQDN, user no-root 7474:7474, puertos en 127.0.0.1).
+
+services:
+  neo4j:
+    image: docker.io/library/neo4j:5.26.0-community
+    restart: unless-stopped
+    user: "7474:7474"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      # Definir NEO4J_AUTH en entorno local (ej. neo4j/TuClaveSegura123!) — nunca en Git
+      NEO4J_AUTH: "${NEO4J_AUTH:?Definí NEO4J_AUTH en .env antes de iniciar Neo4j}"
+      NEO4J_server_memory_heap_initial__size: "512m"
+      NEO4J_server_memory_heap_max__size: "1G"
+      NEO4J_server_memory_pagecache_size: "512m"
+      NEO4J_dbms_connector_bolt_listen__address: "0.0.0.0:7687"
+      NEO4J_dbms_connector_http_listen__address: "0.0.0.0:7474"
+    volumes:
+      - neo4j_graphrag_data:/data
+      - ./cypher:/var/lib/neo4j/import/cypher:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7474/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+
+volumes:
+  neo4j_graphrag_data:

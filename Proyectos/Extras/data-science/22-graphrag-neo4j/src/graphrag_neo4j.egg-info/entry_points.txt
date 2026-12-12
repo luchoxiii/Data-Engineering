@@ -1,0 +1,2 @@
+[console_scripts]
+graphrag-neo4j = graphrag_neo4j.pipeline:main
