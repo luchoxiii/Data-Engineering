@@ -26,6 +26,20 @@ def split_cypher_statements(raw_cypher: str) -> list[str]:
     return [stmt.strip() for stmt in cleaned.split(";") if stmt.strip()]
 
 
+def _is_nonzero_vector(vec: list[float]) -> bool:
+    return bool(vec) and any(abs(float(v)) > 1e-12 for v in vec)
+
+
+def _ensure_valid_cosine_vector(vec: list[float], dim: int) -> list[float]:
+    """Garantiza norma L2 > 0 para Neo4j 5.26 Cosine Vector Index (evita IllegalArgumentException)."""
+    if _is_nonzero_vector(vec) and len(vec) == dim:
+        return [float(v) for v in vec]
+    # Vector unitario determinístico de respaldo si un chunk no tuvo tokens indexables
+    fallback = [0.0] * dim
+    fallback[0] = 1.0
+    return fallback
+
+
 class Neo4jGraphRAGAdapter:
     """Administra Vector Index + Knowledge Graph y ejecuta retrieval híbrido en vivo sobre Neo4j 5.26."""
 
@@ -60,7 +74,7 @@ class Neo4jGraphRAGAdapter:
         self._driver.close()
 
     def apply_schema(self, embedding_dim: int) -> int:
-        """Crea constraints, Fulltext y Vector Index (recreándolo si cambió vector.dimensions) y espera ONLINE."""
+        """Crea constraints, índices RBAC/Fulltext y Vector Index (recreándolo si cambió vector.dimensions) y espera ONLINE."""
         target_dim = int(embedding_dim)
         with self._driver.session(database=self._config.neo4j_database) as session:
             try:
@@ -75,8 +89,8 @@ class Neo4jGraphRAGAdapter:
                     cur_dim = idx_cfg.get("vector.dimensions") if isinstance(idx_cfg, dict) else None
                     if cur_dim is not None and int(cur_dim) != target_dim:
                         session.run("DROP INDEX chunk_embedding_idx IF EXISTS").consume()
-            except Exception:
-                # Algunos entornos/mocks mínimos no implementan SHOW VECTOR INDEXES
+            except (AttributeError, TypeError, KeyError):
+                # Mocks mínimos en pruebas unitarias que no devuelven estructura de SHOW VECTOR INDEXES
                 pass
 
             script = (
@@ -95,20 +109,27 @@ class Neo4jGraphRAGAdapter:
         *,
         precomputed_embeddings: dict[str, list[float]] | None = None,
     ) -> None:
-        """Ingesta atómica ACID: limpia chunks/triples obsoletos por doc_id y carga $chunks, $mentions y $triples."""
+        """Ingesta atómica ACID con reintentos gestionados (execute_write): limpia obsoletos, carga KG y poda huérfanos."""
         stmts = split_cypher_statements(
             (self._config.project_root / "cypher" / "02_ingest_chunks_and_kg.cypher").read_text(encoding="utf-8")
         )
-        cleanup_stmt, chunks_stmt, mentions_stmt, triples_stmt = stmts[0], stmts[1], stmts[2], stmts[3]
+        cleanup_stmt, chunks_stmt, mentions_stmt, triples_stmt, orphan_stmt = (
+            stmts[0],
+            stmts[1],
+            stmts[2],
+            stmts[3],
+            stmts[4],
+        )
 
         doc_ids = sorted({ch.doc_id for ch in batch.chunks})
         chunk_rows = [
             {
                 **asdict(ch),
-                "embedding": (
+                "embedding": _ensure_valid_cosine_vector(
                     precomputed_embeddings[ch.chunk_id]
                     if precomputed_embeddings and ch.chunk_id in precomputed_embeddings
-                    else embedder.embed(f"{ch.doc_title}. {ch.text}" if ch.chunk_index == 1 else ch.text)
+                    else embedder.embed(f"{ch.doc_title}. {ch.text}" if ch.chunk_index == 1 else ch.text),
+                    embedder.dim,
                 ),
             }
             for ch in batch.chunks
@@ -134,9 +155,13 @@ class Neo4jGraphRAGAdapter:
                 runner.run(mentions_stmt, mentions=mention_rows[idx : idx + NEO4J_BATCH_SIZE]).consume()
             for idx in range(0, len(triple_rows), NEO4J_BATCH_SIZE):
                 runner.run(triples_stmt, triples=triple_rows[idx : idx + NEO4J_BATCH_SIZE]).consume()
+            if doc_ids:
+                runner.run(orphan_stmt).consume()
 
         with self._driver.session(database=self._config.neo4j_database) as session:
-            if hasattr(session, "begin_transaction"):
+            if hasattr(session, "execute_write"):
+                session.execute_write(_exec_all)
+            elif hasattr(session, "begin_transaction"):
                 with session.begin_transaction() as tx:
                     _exec_all(tx)
                     tx.commit()
@@ -171,7 +196,7 @@ class Neo4jGraphRAGAdapter:
         min_similarity: float = 0.18,
         role: str = "admin",
     ) -> RetrievalResult:
-        """Ejecuta Vector Index Search + Expansión Cypher Multi-Salto con filtro RBAC en Neo4j 5.26."""
+        """Ejecuta Vector Index Search (con guarda anti-vector-nulo) + Expansión Cypher Multi-Salto con RBAC en Neo4j 5.26."""
         inj = detect_prompt_or_cypher_injection(query)
         if inj:
             raise ValueError(f"Consulta bloqueada por política OWASP LLM01 / CWE-943 ({inj}).")
@@ -195,14 +220,19 @@ class Neo4jGraphRAGAdapter:
         seen_cids: set[str] = set()
 
         with self._driver.session(database=self._config.neo4j_database) as session:
-            vec_records = list(
-                session.run(
-                    vec_stmt,
-                    top_k=top_k,
-                    query_embedding=q_vec,
-                    min_similarity=min_similarity,
-                    allowed_classifications=allowed_list,
+            # Guarda Neo4j 5.26: db.index.vector.queryNodes con cosine rechaza vectores de norma cero
+            vec_records = (
+                list(
+                    session.run(
+                        vec_stmt,
+                        top_k=int(top_k),
+                        query_embedding=q_vec,
+                        min_similarity=float(min_similarity),
+                        allowed_classifications=allowed_list,
+                    )
                 )
+                if _is_nonzero_vector(q_vec)
+                else []
             )
             for rec in vec_records:
                 r = dict(rec)
@@ -252,11 +282,13 @@ class Neo4jGraphRAGAdapter:
                     )
                     ev_text = str(r.get("evidence_text", "")).strip()
                     if ev_cid and ev_cid not in seen_cids and ev_text:
+                        ev_doc_id = str(r.get("evidence_doc_id") or ev_cid.split("#")[0])
+                        ev_doc_title = str(r.get("evidence_doc_title") or f"KG Evidence {ev_cid}")
                         chunks.append(
                             RetrievedChunk(
                                 chunk_id=ev_cid,
-                                doc_id=ev_cid.split("#")[0],
-                                doc_title=f"KG Evidence {ev_cid}",
+                                doc_id=ev_doc_id,
+                                doc_title=ev_doc_title,
                                 text=ev_text,
                                 score=0.5,
                                 retrieval_source="graph_expansion",

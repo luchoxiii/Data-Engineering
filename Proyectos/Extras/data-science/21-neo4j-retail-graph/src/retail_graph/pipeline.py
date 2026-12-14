@@ -19,6 +19,7 @@ from typing import Any
 from .config import RetailGraphConfig, load_config
 from .data_generator import DatasetStats, generate_retail_order_lines
 from .graph_engine import (
+    SAFE_CUST_ID_RE,
     CoPurchaseEdge,
     InMemoryRetailGraph,
     QuarantineRecord,
@@ -51,6 +52,18 @@ CREATE TABLE IF NOT EXISTS graph_pipeline_runs (
     recommendations_exported INTEGER NOT NULL,
     elapsed_ms REAL NOT NULL
 );
+
+CREATE TRIGGER IF NOT EXISTS trg_graph_pipeline_runs_immutable_update
+BEFORE UPDATE ON graph_pipeline_runs
+BEGIN
+    SELECT RAISE(ABORT, 'Bitácora de auditoría graph_pipeline_runs es inmutable (UPDATE prohibido)');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_graph_pipeline_runs_immutable_delete
+BEFORE DELETE ON graph_pipeline_runs
+BEGIN
+    SELECT RAISE(ABORT, 'Bitácora de auditoría graph_pipeline_runs es inmutable (DELETE prohibido)');
+END;
 """
 
 
@@ -100,7 +113,13 @@ def _export_quarantine(records: list[QuarantineRecord], quarantine_dir: Path) ->
         if out_path.exists():
             out_path.unlink()
         return None
-    rows = [dataclasses.asdict(r) for r in records]
+    seen: set[tuple[str, str, str]] = set()
+    rows: list[dict[str, Any]] = []
+    for r in records:
+        sig = (r.order_id, r.error_reason, r.redacted_payload)
+        if sig not in seen:
+            seen.add(sig)
+            rows.append(dataclasses.asdict(r))
     return _write_sanitized_csv(out_path, ["order_id", "error_reason", "redacted_payload"], rows)
 
 
@@ -139,7 +158,9 @@ def run_retail_graph_pipeline(
     comm_map, modularity_q = graph.detect_louvain_communities(resolution=config.louvain_resolution)
     pr_scores = graph.compute_weighted_pagerank(damping=config.pagerank_damping)
 
-    target_cid = recommend_customer or (sorted(graph.customers.keys())[0] if graph.customers else "")
+    if recommend_customer is not None and not SAFE_CUST_ID_RE.match(recommend_customer.strip()):
+        raise ValueError(f"recommend_customer inválido (CWE-943): '{recommend_customer}'")
+    target_cid = recommend_customer.strip() if recommend_customer else (sorted(graph.customers.keys())[0] if graph.customers else "")
     all_recs: list[RecommendationItem] = []
     sample_recs_items: list[RecommendationItem] = []
 

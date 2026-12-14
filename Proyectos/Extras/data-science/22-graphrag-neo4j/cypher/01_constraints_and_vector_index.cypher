@@ -1,5 +1,5 @@
 // ============================================================================
-// Neo4j 5.26 — Constraints, Fulltext Index y Vector Index nativo para GraphRAG
+// Neo4j 5.26 — Constraints, Índices RBAC/Relación, Fulltext y Vector Index nativo
 // Soporta dimensiones parametrizadas (128 en local_hash, 384 en MiniLM).
 // ============================================================================
 
@@ -14,6 +14,12 @@ FOR (e:Entity) REQUIRE e.entity_id IS UNIQUE;
 
 CREATE INDEX entity_type_idx IF NOT EXISTS
 FOR (e:Entity) ON (e.entity_type);
+
+CREATE INDEX chunk_classification_idx IF NOT EXISTS
+FOR (c:Chunk) ON (c.classification);
+
+CREATE INDEX rel_source_chunk_idx IF NOT EXISTS
+FOR ()-[r:RELATED_TO]-() ON (r.source_chunk_id);
 
 CREATE FULLTEXT INDEX entity_name_ft_idx IF NOT EXISTS
 FOR (e:Entity) ON EACH [e.name, e.entity_id];

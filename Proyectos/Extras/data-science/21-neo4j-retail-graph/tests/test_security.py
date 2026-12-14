@@ -131,3 +131,69 @@ def test_config_validation_fail_fast_neo4j_and_utc_logger(tmp_path: Path) -> Non
     val = validate_graph_artifacts(PROJECT_ROOT)
     assert val.passed, f"Errores de seguridad/arquitectura: {val.errors}"
     assert len(val.checks_passed) == 10
+
+
+def test_governance_anti_leakage_formula_prefix_cli_validation_and_immutable_audit(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+    from retail_graph.graph_engine import validate_and_clean_order_lines
+
+    # 1. Redacción completa en cuarentena (PAN Luhn, teléfonos, emails y tokens/secretos)
+    test_pan = "-".join(["4111", "1111", "1111", "1111"])
+    fake_tok = "Bearer " + "abc1234567890xyzTOKEN"
+    red = redact_pii_for_quarantine(f"mail=a@example.com tel=+54 11 5555-1234 card={test_pan} tok={fake_tok}")
+    assert "a@example.com" not in red and "5555-1234" not in red and test_pan not in red and "xyzTOKEN" not in red
+    assert "[REDACTED_EMAIL]" in red and "[REDACTED_PHONE]" in red and "[REDACTED_PAN]" in red and "[REDACTED_SECRET]" in red
+
+    # 2. product_name con prefijo de fórmula (+SUM / -1+1) bloqueado en ETL hacia cuarentena
+    bad_formula_row = {
+        "order_id": "ORD-9991",
+        "customer_id": "CUST-0001",
+        "customer_email": "u@retail-graph.example",
+        "segment": "vip",
+        "store_id": "STR-01",
+        "channel": "ecommerce",
+        "country": "AR",
+        "product_id": "PRD-101",
+        "product_name": "+SUM(1,2)",
+        "category": "Coffee",
+        "quantity": 1,
+        "unit_price_usd": 10.0,
+        "currency": "USD",
+        "order_ts": "2025-04-01T10:00:00Z",
+    }
+    etl = validate_and_clean_order_lines([bad_formula_row, bad_formula_row])
+    assert len(etl.valid_lines) == 0
+    assert len(etl.quarantine) == 2
+
+    # 3. --recommend con intento Cypher Injection bloqueado + bitácora SQLite inmutable + cuarentena deduplicada
+    cfg = RetailGraphConfig(
+        graph_mode="memory",
+        neo4j_uri="bolt://127.0.0.1:7687",
+        neo4j_database="neo4j",
+        neo4j_user="neo4j",
+        neo4j_password="",
+        default_orders_count=100,
+        min_jaccard_similarity=0.15,
+        top_k_recommendations=5,
+        min_copurchase_support=2,
+        louvain_resolution=1.0,
+        pagerank_damping=0.85,
+        export_dir=tmp_path / "exports",
+        quarantine_dir=tmp_path / "quarantine",
+        audit_db_path=tmp_path / "audit.db",
+        max_input_rows=250_000,
+        project_root=PROJECT_ROOT,
+    )
+    with pytest.raises(ValueError, match="CWE-943"):
+        run_retail_graph_pipeline(cfg, total_orders=50, recommend_customer="CUST-1' RETURN 1//")
+
+    run_retail_graph_pipeline(cfg, raw_rows=[bad_formula_row, bad_formula_row])
+    q_lines = (cfg.quarantine_dir / "retail_graph_quarantine.csv").read_text(encoding="utf-8").strip().splitlines()
+    assert len(q_lines) == 2  # Header + 1 fila deduplicada (no 2 repetidas)
+
+    with closing(sqlite3.connect(cfg.audit_db_path)) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="inmutable"):
+            conn.execute("DELETE FROM graph_pipeline_runs")
+        with pytest.raises(sqlite3.IntegrityError, match="inmutable"):
+            conn.execute("UPDATE graph_pipeline_runs SET valid_lines = 999")

@@ -7,6 +7,7 @@ RETURN
     COUNT { (:Document) } AS documents,
     COUNT { (:Chunk) } AS chunks,
     COUNT { (:Entity) } AS entities,
+    COUNT { (:Chunk)-[:MENTIONS]->(:Entity) } AS mentions,
     COUNT { ()-[:RELATED_TO]->() } AS relations;
 
 // 2. Entidades con mayor centralidad de grado (hubs arquitectónicos)

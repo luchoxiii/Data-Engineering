@@ -1,6 +1,6 @@
 // ============================================================================
 // Neo4j 5.26 — Ingesta idempotente atómica de Chunks + Vectores + KG
-// Limpia chunks/triples obsoletos por doc_id antes de recargar (cero huérfanos).
+// Limpia chunks/triples obsoletos por doc_id y poda entidades huérfanas.
 // Cero concatenación de strings (CWE-943). PII redactada antes de indexar.
 // ============================================================================
 
@@ -25,6 +25,7 @@ ON CREATE SET
 ON MATCH SET
     d.title = row.doc_title,
     d.domain = row.domain,
+    d.author_sha256 = row.author_sha256,
     d.updated_utc = row.updated_utc
 
 MERGE (c:Chunk {chunk_id: row.chunk_id})
@@ -34,6 +35,8 @@ ON CREATE SET
     c.classification = row.classification,
     c.text = row.text
 ON MATCH SET
+    c.doc_id = row.doc_id,
+    c.chunk_index = toInteger(row.chunk_index),
     c.classification = row.classification,
     c.text = row.text
 
@@ -63,3 +66,10 @@ MATCH (tgt:Entity {entity_id: row.target_id})
 MERGE (src)-[r:RELATED_TO {relation_type: row.relation_type, source_chunk_id: row.source_chunk_id}]->(tgt)
 SET r.confidence = toFloat(row.confidence)
 RETURN count(r) AS triples_loaded;
+
+// 4. Poda de nodos Entity huérfanos sin menciones ni relaciones tras re-ingesta (integridad referencial KG)
+MATCH (orphan:Entity)
+WHERE NOT (orphan)<-[:MENTIONS]-(:Chunk)
+  AND NOT (orphan)-[:RELATED_TO]-()
+DELETE orphan
+RETURN count(orphan) AS orphan_entities_removed;

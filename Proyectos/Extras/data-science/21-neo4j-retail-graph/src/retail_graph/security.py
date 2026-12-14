@@ -23,6 +23,11 @@ SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 SAFE_CYPHER_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,62}$")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{4}(?!\d)")
+RAW_PAN_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+SECRET_TOKEN_RE = re.compile(
+    r"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:sk|pk|ghp|gho|glpat|xoxb|xoxp)[-_][A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16})\b"
+)
 
 
 def rust_acceleration_status() -> dict[str, bool]:
@@ -46,9 +51,33 @@ def hash_pii_email(email: str) -> str:
     return hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
 
 
+def _luhn_valid(digits: str) -> bool:
+    total = 0
+    parity = len(digits) % 2
+    for idx, ch in enumerate(digits):
+        d = int(ch)
+        if idx % 2 == parity:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return (total % 10) == 0
+
+
+def _redact_pan_match(match: re.Match[str]) -> str:
+    digits = re.sub(r"[^0-9]", "", match.group(0))
+    if 13 <= len(digits) <= 19 and _luhn_valid(digits):
+        return "[REDACTED_PAN]"
+    return match.group(0)
+
+
 def redact_pii_for_quarantine(text: str) -> str:
-    """Enmascara direcciones de correo antes de persistir registros rechazados en cuarentena."""
-    return EMAIL_RE.sub("[REDACTED_EMAIL]", text)[:400]
+    """Enmascara emails, teléfonos, PANs Luhn y secretos/tokens antes de persistir en cuarentena."""
+    cleaned = SECRET_TOKEN_RE.sub("[REDACTED_SECRET]", text)
+    cleaned = EMAIL_RE.sub("[REDACTED_EMAIL]", cleaned)
+    cleaned = RAW_PAN_CANDIDATE_RE.sub(_redact_pan_match, cleaned)
+    cleaned = PHONE_RE.sub("[REDACTED_PHONE]", cleaned)
+    return cleaned[:400]
 
 
 def sanitize_csv_value(value: object) -> object:

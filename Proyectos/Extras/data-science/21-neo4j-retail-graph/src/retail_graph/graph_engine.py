@@ -156,8 +156,13 @@ def validate_and_clean_order_lines(
         if len(country) != 2 or not country.isalpha():
             _reject(f"country ISO-2 inválido: '{country}'")
             continue
-        if not SAFE_TEXT_RE.match(pname) or not SAFE_TEXT_RE.match(cat):
-            _reject("product_name o category con caracteres no permitidos")
+        if (
+            not SAFE_TEXT_RE.match(pname)
+            or not SAFE_TEXT_RE.match(cat)
+            or pname[0] in ("=", "+", "-", "@")
+            or cat[0] in ("=", "+", "-", "@")
+        ):
+            _reject("product_name o category con caracteres no permitidos o prefijo de fórmula (CWE-1236)")
             continue
 
         raw_qty = row.get("quantity")

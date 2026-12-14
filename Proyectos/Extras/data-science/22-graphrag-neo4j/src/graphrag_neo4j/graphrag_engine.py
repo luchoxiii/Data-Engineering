@@ -152,6 +152,18 @@ class InMemoryGraphRAGStore:
                 self.adj[rel.source_id].append(rel)
                 self.adj[rel.target_id].append(rel)
 
+        # Poda de entidades huérfanas tras re-ingesta (paridad exacta con Cypher orphan_entities_removed)
+        if incoming_doc_ids:
+            orphan_eids = [
+                eid
+                for eid in list(self.entities)
+                if not self.entity_to_chunks.get(eid) and not self.adj.get(eid)
+            ]
+            for eid in orphan_eids:
+                self.entities.pop(eid, None)
+                self.entity_to_chunks.pop(eid, None)
+                self.adj.pop(eid, None)
+
     def summary_counts(self) -> dict[str, int]:
         docs = {c.doc_id for c in self.chunks.values()}
         mentions = sum(len(v) for v in self.chunk_to_entities.values())

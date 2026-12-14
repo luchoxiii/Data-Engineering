@@ -78,15 +78,23 @@ class Neo4jGraphAdapter:
         post_stmts = stmts[1:]
 
         dict_rows = [asdict(ln) for ln in lines]
-        with self._driver.session(database=self._config.neo4j_database) as session:
+        def _exec_all(runner: Any) -> None:
             for idx in range(0, len(dict_rows), NEO4J_BATCH_SIZE):
                 batch = dict_rows[idx : idx + NEO4J_BATCH_SIZE]
-                session.run(load_stmt, rows=batch).consume()
+                runner.run(load_stmt, rows=batch).consume()
             for stmt in post_stmts:
                 if "$min_support" in stmt:
-                    session.run(stmt, min_support=self._config.min_copurchase_support).consume()
+                    runner.run(stmt, min_support=self._config.min_copurchase_support).consume()
                 else:
-                    session.run(stmt).consume()
+                    runner.run(stmt).consume()
+
+        with self._driver.session(database=self._config.neo4j_database) as session:
+            if hasattr(session, "begin_transaction"):
+                with session.begin_transaction() as tx:
+                    _exec_all(tx)
+                    tx.commit()
+            else:
+                _exec_all(session)
 
     def run_gds_algorithms(self) -> dict[str, Any]:
         """Ejecuta Jaccard, Louvain y PageRank en Neo4j GDS 2.x (con fallback Cypher puro si GDS no está cargado)."""
@@ -107,9 +115,10 @@ class Neo4jGraphAdapter:
                 "modularity": float(louvain_row.get("modularity", 0.0)),
             }
         except Exception as exc:
-            if "gds." not in str(exc).lower() and "procedure" not in str(exc).lower():
+            err_l = str(exc).lower()
+            if not any(tok in err_l for tok in ("gds.", "procedure", "co_purchased")):
                 raise
-            logger.warning("Plugin Neo4j GDS no disponible (%s); calculando similitud Jaccard vía Cypher puro.", exc)
+            logger.warning("Neo4j GDS no aplicable (%s); ejecutando fallback Cypher puro para similitud Jaccard.", exc)
             cleanup_sim = "MATCH ()-[old_sim:SIMILAR_TO]->() DELETE old_sim"
             fallback_jaccard = """
             MATCH (c1:Customer)-[:PLACED]->(:Order)-[:CONTAINS]->(p:Product)<-[:CONTAINS]-(:Order)<-[:PLACED]-(c2:Customer)

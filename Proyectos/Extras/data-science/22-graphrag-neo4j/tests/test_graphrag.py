@@ -214,6 +214,8 @@ def test_neo4j5_vector_index_adapter_live_hybrid_retrieval(
                             "confidence": 0.95,
                             "source_chunk_id": "DOC-003#C01",
                             "hop_distance": 3,
+                            "evidence_doc_id": "DOC-003",
+                            "evidence_doc_title": "Política PCI-DSS y Gobierno",
                             "evidence_text": "PCI-DSS Tokenization Policy pertenece a FinSec Governance Team.",
                         }
                     ]
@@ -250,6 +252,7 @@ def test_neo4j5_vector_index_adapter_live_hybrid_retrieval(
     assert any("UNWIND $doc_ids" in q and "doc_ids" in p for q, p in executed)
     assert any("db.create.setNodeVectorProperty" in q and "chunks" in p for q, p in executed)
     assert any("UNWIND $triples" in q and "triples" in p for q, p in executed)
+    assert any("orphan_entities_removed" in q for q, _ in executed)
     assert any("db.index.vector.queryNodes" in q and "query_embedding" in p for q, p in executed)
     assert any("RELATED_TO*1..3" in q and "seed_entity_ids" in p for q, p in executed)
     assert any("COUNT { (:Document) }" in q for q, _ in executed)
@@ -257,6 +260,73 @@ def test_neo4j5_vector_index_adapter_live_hybrid_retrieval(
     assert ans.status == "ANSWERED"
     assert "FinSec Governance Team" in ans.answer
     assert "DOC-003#C01" in ans.citations
+
+
+def test_neo4j5_zero_norm_query_guard_and_execute_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from graphrag_neo4j.neo4j_adapter import Neo4jGraphRAGAdapter, _ensure_valid_cosine_vector
+
+    calls: list[str] = []
+    ew_count = {"n": 0}
+
+    class _FakeRes:
+        def consume(self) -> None:
+            return None
+
+        def __iter__(self):
+            return iter([])
+
+    class _FakeSess:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def execute_write(self, fn):
+            ew_count["n"] += 1
+            return fn(self)
+
+        def run(self, query: str, **_params):
+            calls.append(query)
+            return _FakeRes()
+
+    class _FakeDrv:
+        def verify_connectivity(self) -> None:
+            return None
+
+        def session(self, database: str = "neo4j"):
+            return _FakeSess()
+
+        def close(self) -> None:
+            return None
+
+    fake_neo4j = types.ModuleType("neo4j")
+    fake_neo4j.GraphDatabase = types.SimpleNamespace(driver=lambda *_a, **_kw: _FakeDrv())  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "neo4j", fake_neo4j)
+
+    cfg_neo = _make_cfg(tmp_path / "zero", graphrag_mode="neo4j", neo4j_user="neo4j", neo4j_password="strong_password_123")
+    adapter = Neo4jGraphRAGAdapter(cfg_neo)
+    try:
+        emb = LocalHashEmbedder(dim=128)
+        # 1. Consulta solo con stopwords/puntuación produce vector nulo -> NO debe invocar queryNodes (evita crash Neo4j 5.26)
+        assert emb.embed("¿Qué de la? ...") == [0.0] * 128
+        res = adapter.hybrid_retrieve("¿Qué de la? ...", emb)
+        assert res.chunks == [] and res.triples == []
+        assert not any("db.index.vector.queryNodes" in q for q in calls)
+
+        # 2. Vector degenerado se normaliza a vector unitario válido para setNodeVectorProperty
+        unit = _ensure_valid_cosine_vector([0.0] * 128, 128)
+        assert len(unit) == 128 and unit[0] == 1.0
+
+        # 3. ingest_batch usa execute_write gestionado y ejecuta poda de entidades huérfanas
+        batch = extract_validated_kg(build_enterprise_corpus(include_malicious_samples=False)[:2])
+        adapter.ingest_batch(batch, emb)
+        assert ew_count["n"] == 1
+        assert any("orphan_entities_removed" in q for q in calls)
+    finally:
+        adapter.close()
 
 
 def test_max_hops_honored_multichunk_no_title_leak_and_llm_error_handling(
@@ -408,4 +478,5 @@ def test_etl_dedup_title_pii_word_boundary_long_chunk_and_stale_reingest() -> No
     )
     store.ingest(extract_validated_kg([d1_updated]), embedder)
     assert not any(r.target_id == "DS_DELTA_LEDGER" for r in store.relations.values())
+    assert "DS_DELTA_LEDGER" not in store.entities
     assert any(r.target_id == "DS_SNOWFLAKE" for r in store.relations.values())

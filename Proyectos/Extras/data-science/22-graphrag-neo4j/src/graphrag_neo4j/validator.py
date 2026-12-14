@@ -80,6 +80,7 @@ def validate_graphrag_artifacts(project_root: Path) -> GraphRAGValidationReport:
                 "UNWIND $mentions",
                 "UNWIND $triples",
                 "author_sha256",
+                "orphan_entities_removed",
             )
         ):
             checks.append("cypher_parameterized_vector_and_kg_ingest")
@@ -96,9 +97,22 @@ def validate_graphrag_artifacts(project_root: Path) -> GraphRAGValidationReport:
         and c4.exists()
         and all(
             k in c3.read_text(encoding="utf-8")
-            for k in ("db.index.vector.queryNodes", "$query_embedding", "RELATED_TO*1..3", "hop_distance", "source_chunk_id")
+            for k in (
+                "db.index.vector.queryNodes",
+                "score * 2.0 - 1.0",
+                "$query_embedding",
+                "RELATED_TO*1..3",
+                "allowed_chunk_ids",
+                "seed <> neighbor",
+                "WHERE seed <> neighbor",
+                "ALL(r IN rels WHERE r.source_chunk_id IN allowed_chunk_ids)",
+                "ev:Chunk",
+                "hop_distance",
+                "source_chunk_id",
+            )
         )
-        and all(k in c4.read_text(encoding="utf-8") for k in ("COUNT {", "orphan_chunk_id"))
+        and "OPTIONAL MATCH (ev:Chunk" not in c3.read_text(encoding="utf-8")
+        and all(k in c4.read_text(encoding="utf-8") for k in ("COUNT {", "AS mentions", "orphan_chunk_id"))
     ):
         checks.append("cypher_hybrid_multihop_retrieval_and_audit")
     else:
@@ -109,17 +123,24 @@ def validate_graphrag_artifacts(project_root: Path) -> GraphRAGValidationReport:
     if compose.exists():
         craw = compose.read_text(encoding="utf-8")
         cdata = yaml.safe_load(craw)
-        if isinstance(cdata, dict) and all(
-            m in craw
-            for m in (
-                "docker.io/library/neo4j:5.",
-                'user: "7474:7474"',
-                "127.0.0.1:7474:7474",
-                "127.0.0.1:7687:7687",
-                "no-new-privileges:true",
-                "cap_drop",
-                "${NEO4J_AUTH:?",
+        if (
+            isinstance(cdata, dict)
+            and all(
+                m in craw
+                for m in (
+                    "docker.io/library/neo4j:5.",
+                    'user: "7474:7474"',
+                    "127.0.0.1:7474:7474",
+                    "127.0.0.1:7687:7687",
+                    "no-new-privileges:true",
+                    "cap_drop",
+                    "${NEO4J_AUTH:?",
+                    "NEO4J_server_bolt_listen__address",
+                    "NEO4J_server_http_listen__address",
+                    "curl -fsS",
+                )
             )
+            and "NEO4J_dbms_connector_" not in craw
         ):
             checks.append("compose_neo4j5_vector_hardened_owasp_a05")
         else:
