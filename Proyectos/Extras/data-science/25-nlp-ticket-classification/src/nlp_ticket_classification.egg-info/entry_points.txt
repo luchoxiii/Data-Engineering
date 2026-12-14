@@ -1,0 +1,2 @@
+[console_scripts]
+nlp-ticket-triage = nlp_triage.pipeline:main

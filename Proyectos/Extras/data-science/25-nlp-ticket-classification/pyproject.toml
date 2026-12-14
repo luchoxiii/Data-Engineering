@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nlp-ticket-classification"
+version = "0.1.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = "MIT"
+description = "Clasificación gobernada de tickets de soporte en español con enmascaramiento PII previo, TF-IDF + Regresión Logística calibrada, verificación SHA-256 de modelos joblib y derivación manual por baja confianza."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "scikit-learn>=1.5.0,<2.0.0",
+    "joblib>=1.4.0,<2.0.0",
+    "python-dotenv>=1.0.1,<2.0.0",
+]
+
+[project.optional-dependencies]
+rust = [
+    "orjson>=3.10.0,<4.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[project.scripts]
+nlp-ticket-triage = "nlp_triage.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"
