@@ -2,8 +2,16 @@
 
 Construir y mantener la infraestructura y los procesos que permiten que los datos fluyan de forma fiable desde sus fuentes originales hasta los sistemas donde analistas y científicos de datos pueden utilizarlos. En esencia, se encargan de que los datos estén disponibles, limpios, estructurados y sean accesibles para la toma de decisiones y la analítica avanzada 
 
+### Ruta Ingenieria Datos
+
+<img width="1100" height="567" alt="image" src="https://github.com/user-attachments/assets/250ec901-2193-4a73-bde4-7a4b3f1d9bc8" />
+
+---
+
 ### Arquitecturas:
 <img width="1017" height="898" alt="image" src="https://github.com/user-attachments/assets/6353ea02-9c8e-4a07-951a-993063e3dfa1" />
+
+<img width="1105" height="852" alt="image" src="https://github.com/user-attachments/assets/f30b9935-e3f7-4c2e-9e76-a95f44cd094c" />
 
 
 ---
