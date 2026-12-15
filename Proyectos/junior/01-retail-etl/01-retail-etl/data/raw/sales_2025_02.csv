@@ -1,0 +1,11 @@
+Transaction ID,Sale Date,Store ID,Customer ID,Product ID,Product Name,Category,Quantity,Unit Price,Discount Pct,Payment Method
+TX-2025-0015,2025-01-28,STR-01,CUST-115,PROD-10,Mochila Notebook 16,Accesorios,2,74.50,5,tarjeta_credito
+TX-2025-0016,2025-02-02,STR-01,CUST-116,PROD-04,Monitor 27 Pulgadas 4K,Electronica,1,349.00,10,tarjeta_credito
+TX-2025-0017,2025-02-05,STR-02,CUST-117,PROD-05,Silla Ergonomica Oficina,muebles,2,280.00,10,transferencia
+TX-2025-0018,2025-02-07,STR-03,CUST-118,PROD-08,Webcam Full HD,Electronica,1,65.00,0,billetera_virtual
+TX-2025-0019,2025-02-30,STR-01,CUST-119,PROD-09,Hub USB-C 7 Puertos,Accesorios,1,39.90,0,efectivo
+TX-2025-0020,2025-02-11,STR-02,CUST-120,PROD-01,Auriculares Bluetooth Pro,Electronica,3,89.99,15,tarjeta_debito
+TX-2025-0021,2025-02-14,STR-03,CUST-121,PROD-06,Escritorio Ajustable,Muebles,1,420.00,0,tarjeta_credito
+TX-2025-0022,2025-02-18,STR-01,CUST-122,PROD-07,Lampara LED Escritorio,Hogar,2,35.00,5,efectivo
+TX-2025-0023,2025-02-21,STR-02,CUST-123,PROD-02,Teclado Mecanico RGB,Electronica,1,120.00,0,billetera_virtual
+TX-2025-0024,2025-02-24,STR-03,CUST-124,PROD-03,Mouse Inalambrico Ergonomico,Accesorios,4,45.50,10,transferencia
