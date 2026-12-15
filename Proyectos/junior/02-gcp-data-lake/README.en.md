@@ -24,6 +24,27 @@ flowchart LR
     F --> H["BigQuery Native Table (orders_processed)"]
 ```
 
+## Project Structure
+
+```text
+02-gcp-data-lake/
+├── README.md / README.en.md
+├── .env.example · Containerfile · pyproject.toml · requirements.txt
+├── scripts/                 # setup_gcp.{ps1,sh}, cleanup_gcp.{ps1,sh}
+├── sql/                     # 01_bigquery_tables.sql, 02_analytics_queries.sql
+├── src/gcp_datalake/        # config, storage, ingest_raw, transform_parquet, load_bigquery, pipeline, logger
+└── tests/                   # Hive partitioning, PyArrow, mocked GCS/BQ, and OWASP tests
+```
+
+## Architectural Decisions (ADR & Trade-Offs)
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Immutable `raw/` + `processed/` zones** | Overwriting source files in place | Preserves raw audit lineage and supports deterministic reprocessing without re-extracting upstream systems. |
+| **Hive-partitioned Snappy Parquet** | Querying raw CSV/JSON in BigQuery | Achieves ~4–8× columnar compression and Hive partition pruning (`category`/`order_year`/`order_month`), lowering BigQuery scan bytes. |
+| **External + Native Partitioned/Clustered Tables** | External table only | Combines zero-copy exploration over GCS (`orders_external`) with high-performance BI reads on `orders_processed` (`DATE` partition + `category, channel` clustering). |
+| **Dual Mode (`local` / `gcs`) + Optional Rust** | Hard GCP dependency for dev/CI | Enables \$0 deterministic local runs plus optional `portfolio_fast_core` Rust acceleration for `CWE-1236` sanitization. |
+
 ## Security Controls (OWASP)
 
 - **A01 — Path Traversal & Least Privilege (`CWE-22`):** `validate_object_key()` + `is_relative_to()` prevent directory escapes; `category` partition values are restricted to `^[a-z0-9_-]{1,50}$`; GCP provisioning scripts enforce `--public-access-prevention` and dataset-scoped `GRANT roles/bigquery.dataEditor ON SCHEMA`.

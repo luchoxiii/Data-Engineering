@@ -24,6 +24,27 @@ flowchart LR
     F --> H["BigQuery: Tabla nativa particionada (orders_processed)"]
 ```
 
+## Estructura del proyecto
+
+```text
+02-gcp-data-lake/
+├── README.md / README.en.md
+├── .env.example · Containerfile · pyproject.toml · requirements.txt
+├── scripts/                 # setup_gcp.{ps1,sh}, cleanup_gcp.{ps1,sh}
+├── sql/                     # 01_bigquery_tables.sql, 02_analytics_queries.sql
+├── src/gcp_datalake/        # config, storage, ingest_raw, transform_parquet, load_bigquery, pipeline, logger
+└── tests/                   # Tests de particionamiento Hive, PyArrow, GCS/BQ mock y OWASP
+```
+
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **Zonas inmutables `raw/` + `processed/`** | Sobrescribir CSVs originales | Preserva trazabilidad completa para auditorías y reprocesamientos sin re-extraer de los sistemas fuente. |
+| **Parquet Snappy con particiones Hive externas** | CSV/JSON directo en BigQuery | Compresión columnar ~4–8× y *partition pruning* por `category`/`order_year`/`order_month`, reduciendo costos de escaneo en BigQuery. |
+| **Tabla externa + Tabla nativa particionada/clusterizada** | Solo tabla externa | Permite consultas exploratorias inmediatas sobre GCS (`orders_external`) y máximo rendimiento BI en `orders_processed` (partición `DATE` + cluster `category, channel`). |
+| **Dual Mode (`local` / `gcs`) + Rust opcional** | Dependencia obligatoria de GCP para desarrollar | Reproducción 100% local a costo \$0 + sanitización `CWE-1236` acelerada con `portfolio_fast_core` (con fallback Python). |
+
 ## Estructura del bucket y convenciones de nombres
 
 ```text
