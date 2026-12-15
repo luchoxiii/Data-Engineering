@@ -2,7 +2,13 @@
 -- Esquema relacional para el Pipeline ETL de Ventas Minoristas (01-retail-etl)
 -- ============================================================================
 
-CREATE SCHEMA IF NOT EXISTS retail;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'retail') THEN
+        CREATE SCHEMA retail;
+    END IF;
+END
+$$;
 
 -- Tabla principal de ventas limpias y validadas.
 -- La clave primaria natural (transaction_id) garantiza idempotencia mediante UPSERT.

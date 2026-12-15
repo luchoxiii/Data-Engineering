@@ -22,6 +22,33 @@ flowchart LR
     F --> H["Analytical Queries (sql/02_analytics_queries.sql)"]
 ```
 
+## Project Structure
+
+```text
+01-retail-etl/
+├── README.md / README.en.md
+├── .env.example
+├── Containerfile
+├── docker-compose.yml
+├── pyproject.toml / requirements.txt
+├── sql/
+│   ├── 01_schema.sql
+│   └── 02_analytics_queries.sql
+├── src/retail_etl/
+│   ├── config.py · logger.py
+│   ├── extract.py · transform.py · load.py · pipeline.py
+└── tests/
+```
+
+## Architectural Decisions (ADR & Trade-Offs)
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Layered ETL (`extract` → `transform` → `load`)** | Single monolithic script | Enables isolated unit testing (`--dry-run` without DB) and reusable quality gates in CI/CD. |
+| **Traceable Quarantine (`quarantine_<run_id>.csv`)** | Fail whole batch or silently drop | Prevents single bad rows from blocking sales loads while preserving auditable `rejection_reason` logs with `CWE-1236` sanitization. |
+| **`UPSERT` on `transaction_id` + `retail.etl_runs`** | Append-only or `TRUNCATE + LOAD` | Guarantees zero-duplicate retries and backfills while preserving full run lineage. |
+| **Optional Rust Acceleration (`portfolio_fast_core`)** | Pure-Python CSV sanitization only | Accelerates high-volume `CWE-1236` sanitization natively with a transparent pure-Python fallback. |
+
 ## Data Quality & Security Controls (OWASP)
 
 - **Header normalization & structural validation:** converts headers to `snake_case`, reads UTF-8 BOM safely, rejects duplicate normalized columns and missing required columns.

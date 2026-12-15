@@ -57,6 +57,21 @@ flowchart LR
     └── test_integration.py
 ```
 
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **ETL por capas (`extract` → `transform` → `load`)** | Script monolítico único | Permite probar extracción, reglas de calidad y carga de forma aislada (`--dry-run` sin BD) y reutilizar el validador en CI/CD. |
+| **Cuarentena trazable (`quarantine_<run_id>.csv`)** | Abortar el lote ante 1 fila corrupta o ignorarla | Evita detener la operación por un registro defectuoso y conserva evidencia auditable con motivo (`rejection_reason`) y sanitización `CWE-1236`. |
+| **UPSERT por `transaction_id` + tabla `retail.etl_runs`** | `INSERT` puro o `TRUNCATE + LOAD` | Garantiza idempotencia ante reintentos o archivos reenviados sin perder histórico ni duplicar ventas. |
+| **Aceleración Rust opcional (`portfolio_fast_core`)** | Sanitización CSV solo en Python | Acelera sanitización masiva `CWE-1236` en Rust nativo manteniendo fallback transparente a Python puro. |
+
+## Controles de seguridad OWASP y aceleración Rust
+
+- **A02 — Secretos y TLS (`CWE-798`, `CWE-319`):** cero contraseñas hardcodeadas, `field(repr=False)`, `psycopg.conninfo.make_conninfo(...)`, `POSTGRES_SSLMODE` (`verify-full`/`require`) y detección automática de sockets Unix `/cloudsql/...` en GCP Cloud Run.
+- **A03 — Inyección (`CWE-89`, `CWE-1236`):** SQL 100% parametrizado y sanitización anti-CSV Formula Injection (acelerada opcionalmente con `portfolio_fast_core` en Rust).
+- **A04 / A05 — DoS y Contenedores (`CWE-400`, `CWE-250`):** `MAX_INPUT_FILE_MB`, validación de longitudes `VARCHAR`, `Containerfile` no-root (`USER appuser`, UID `10001`) y PostgreSQL en `127.0.0.1` con `no-new-privileges:true`.
+
 ## Reglas de calidad y transformación
 
 - **Normalización de encabezados:** convierte nombres de columnas con espacios o mayúsculas (`Transaction ID`, `Sale Date`) a `snake_case`.

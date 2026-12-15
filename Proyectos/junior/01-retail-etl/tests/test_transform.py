@@ -111,3 +111,43 @@ def test_transform_rejects_infinity_numeric_values() -> None:
     result = transform_sales(df)
     assert result.valid_df.empty
     assert "invalid_unit_price" in result.quarantine_df.iloc[0]["rejection_reason"]
+
+
+def test_transform_quarantines_postgres_int32_and_numeric_overflow() -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "transaction_id": "TX-OVF-1",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-01",
+                "product_name": "Producto",
+                "category": "Electronica",
+                "quantity": "9999999999",
+                "unit_price": "10.0",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+            {
+                "transaction_id": "TX-OVF-2",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-01",
+                "product_name": "Producto",
+                "category": "Electronica",
+                "quantity": "1000000",
+                "unit_price": "9000000000.00",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+        ]
+    )
+    result = transform_sales(df)
+    assert result.valid_df.empty
+    assert len(result.quarantine_df) == 2
+    assert "invalid_quantity" in result.quarantine_df.iloc[0]["rejection_reason"]
+    assert "total_amount_overflow" in result.quarantine_df.iloc[1]["rejection_reason"]

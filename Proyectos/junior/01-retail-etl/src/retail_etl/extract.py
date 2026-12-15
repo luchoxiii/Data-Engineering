@@ -102,6 +102,7 @@ def extract_csv_files(
                 dtype=str,
                 encoding="utf-8-sig",
                 keep_default_na=True,
+                index_col=False,
             )
         except Exception as exc:
             raise ExtractionError(f"Error leyendo '{csv_path}': {exc}") from exc

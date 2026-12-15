@@ -24,6 +24,7 @@ class DatabaseConfig:
     user: str
     password: str = field(repr=False)
     sslmode: str = "prefer"
+    sslrootcert: str | None = None
     connect_timeout: int = 10
     max_retries: int = 3
     retry_delay_seconds: float = 2.0
@@ -40,16 +41,24 @@ class DatabaseConfig:
 
     @property
     def dsn(self) -> str:
-        """Construye un conninfo seguro escapando valores con psycopg (previene inyección de DSN)."""
-        return make_conninfo(
-            host=self.host,
-            port=self.port,
-            dbname=self.dbname,
-            user=self.user,
-            password=self.password,
-            sslmode=self.sslmode,
-            connect_timeout=self.connect_timeout,
-        )
+        """Construye un conninfo seguro escapando valores con psycopg (compatible con Cloud SQL Unix sockets y TLS)."""
+        params: dict[str, object] = {
+            "host": self.host,
+            "port": self.port,
+            "dbname": self.dbname,
+            "user": self.user,
+            "password": self.password,
+            "connect_timeout": self.connect_timeout,
+        }
+        # En GCP Cloud Run Jobs con Cloud SQL Auth Proxy, host es un socket Unix (/cloudsql/...) que ya usa mTLS;
+        # psycopg rechaza sslmode=require/verify-full sobre sockets Unix.
+        if self.host.startswith("/"):
+            params["sslmode"] = "disable"
+        else:
+            params["sslmode"] = self.sslmode
+            if self.sslrootcert:
+                params["sslrootcert"] = self.sslrootcert
+        return make_conninfo(**params)
 
 
 @dataclass(frozen=True)
@@ -85,6 +94,7 @@ def load_config(env_file: Path | None = None) -> PipelineConfig:
         user=os.getenv("POSTGRES_USER", "retail_user").strip(),
         password=os.getenv("POSTGRES_PASSWORD", ""),
         sslmode=os.getenv("POSTGRES_SSLMODE", "prefer").strip().lower(),
+        sslrootcert=(os.getenv("POSTGRES_SSLROOTCERT", "").strip() or None),
         connect_timeout=int(os.getenv("POSTGRES_CONNECT_TIMEOUT", "10")),
         max_retries=int(os.getenv("DB_MAX_RETRIES", "3")),
         retry_delay_seconds=float(os.getenv("DB_RETRY_DELAY_SECONDS", "2")),

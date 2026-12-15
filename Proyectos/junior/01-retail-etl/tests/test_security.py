@@ -132,3 +132,32 @@ def test_exact_duplicate_csv_headers_rejected_before_pandas(tmp_path: Path) -> N
     )
     with pytest.raises(ExtractionError, match="duplicadas"):
         extract_csv_files(dup_csv)
+
+
+def test_gcp_cloud_sql_unix_socket_and_sslrootcert_dsn() -> None:
+    from retail_etl.config import DatabaseConfig
+
+    # Cloud Run Job + Cloud SQL Unix socket no debe fallar con sslmode=require
+    cloud_sql_unix = DatabaseConfig(
+        host="/cloudsql/demo-proj:us-central1:pg-inst",
+        port=5432,
+        dbname="retail_db",
+        user="retail_user",
+        password="secret",
+        sslmode="require",
+    )
+    assert "sslmode=disable" in cloud_sql_unix.dsn
+    assert "/cloudsql/demo-proj:us-central1:pg-inst" in cloud_sql_unix.dsn
+
+    # Cloud SQL Public IP con verify-ca + server-ca.pem
+    cloud_sql_tls = DatabaseConfig(
+        host="34.10.20.30",
+        port=5432,
+        dbname="retail_db",
+        user="retail_user",
+        password="secret",
+        sslmode="verify-ca",
+        sslrootcert="/certs/server-ca.pem",
+    )
+    assert "sslmode=verify-ca" in cloud_sql_tls.dsn
+    assert "sslrootcert=/certs/server-ca.pem" in cloud_sql_tls.dsn

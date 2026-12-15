@@ -73,6 +73,9 @@ MAX_FIELD_LENGTHS: dict[str, int] = {
     "category": 80,
     "payment_method": 40,
 }
+MAX_INT32: int = 2_147_483_647
+MAX_UNIT_PRICE: float = 9_999_999_999.99
+MAX_TOTAL_AMOUNT: float = 999_999_999_999.99
 
 FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n")
 SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
@@ -129,7 +132,7 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
 
     df["category"] = df["category"].str.title()
     df["payment_method"] = df["payment_method"].str.lower()
-    df["source_file"] = _clean_text_series(df["source_file"]).fillna("unknown")
+    df["source_file"] = _clean_text_series(df["source_file"]).fillna("unknown").str.slice(0, 255)
 
     # 2. Parseo de fecha y campos numéricos
     parsed_date = pd.to_datetime(
@@ -162,24 +165,36 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
 
     _add_reason(parsed_date.isna(), "invalid_sale_date")
     _add_reason(
-        quantity_num.isna() | ~np.isfinite(quantity_num) | (quantity_num <= 0) | (quantity_num % 1 != 0),
+        quantity_num.isna()
+        | ~np.isfinite(quantity_num)
+        | (quantity_num <= 0)
+        | (quantity_num > MAX_INT32)
+        | (quantity_num % 1 != 0),
         "invalid_quantity",
     )
     _add_reason(
-        unit_price_num.isna() | ~np.isfinite(unit_price_num) | (unit_price_num <= 0),
+        unit_price_num.isna()
+        | ~np.isfinite(unit_price_num)
+        | (unit_price_num <= 0)
+        | (unit_price_num > MAX_UNIT_PRICE),
         "invalid_unit_price",
     )
     _add_reason(
         discount_num.isna() | ~np.isfinite(discount_num) | (discount_num < 0) | (discount_num > 100),
         "invalid_discount_pct",
     )
+    est_total = quantity_num * unit_price_num * (1.0 - discount_num / 100.0)
+    _add_reason(
+        est_total.notna() & (~np.isfinite(est_total) | (est_total > MAX_TOTAL_AMOUNT)),
+        "total_amount_overflow",
+    )
 
     invalid_mask = reasons != ""
 
-    # 4. Separación de cuarentena
+    # 4. Separación de cuarentena (deduplicada para consistencia exacta con el CSV guardado)
     quarantine_df = raw_df.loc[invalid_mask].copy()
     quarantine_df["rejection_reason"] = reasons.loc[invalid_mask].values
-    quarantine_df = quarantine_df.reset_index(drop=True)
+    quarantine_df = quarantine_df.drop_duplicates().reset_index(drop=True)
 
     # 5. Construcción del DataFrame válido
     valid_df = df.loc[~invalid_mask].copy()
