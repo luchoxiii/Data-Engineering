@@ -1,0 +1,2 @@
+[console_scripts]
+retail-graph = retail_graph.pipeline:main

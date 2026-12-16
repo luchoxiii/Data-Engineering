@@ -1,74 +1,83 @@
-# Proyectos Extras Multi-Nivel y Verticales — Portafolio de Data Engineering (`16`–`28`)
+# Especialización Data Science, Grafos, GraphRAG y NLP (`projects/extras/data-science/`)
 
 > **Idioma / Language:** **Español** | [English](README.en.md)
 
-Colección de **13 proyectos complementarios y de especialización (`16`–`28`)** organizados por **nivel técnico y dominio vertical** dentro de `projects/extras/`: **Avanzado Cloud & Capstone (`16`–`20`)**, **Snowflake ELT (`23`)**, **Data Science / Grafos / GraphRAG / NLP (`21`, `22`, `25`)** y **Verticales de Industria (`24`, `26`, `27`, `28` — Finanzas, Geoespacial, Oil & Gas y Minería)**.
+Colección de **3 proyectos de especialización en Data Science aplicada a Ingeniería de Datos (`21`, `22`, `25`)**: analítica de grafos sobre **Neo4j 5 + Graph Data Science (`21`)**, recuperación híbrida **GraphRAG (`22`)** y clasificación gobernada de texto **NLP (`25`)**.
 
-Todos los proyectos de esta sección siguen los mismos estándares de ingeniería del portafolio (`01`–`15`): arquitectura desacoplada, idempotencia verificada, calidad/gobernanza de datos, controles **OWASP Top 10 / CWE**, pruebas estrictas (`pytest -W error`) y **reproducibilidad en Docker y Podman** (`Containerfile` rootless).
+Cada proyecto implementado combina un **motor local determinístico sin costo**, integración productiva real, controles **OWASP Top 10 / CWE** y pseudonimización **PII (`SHA-256`)**, aceleración nativa opcional en **Rust** (`portfolio_fast_core` / `orjson`), pruebas estrictas (`pytest -W error`) y **reproducibilidad en Docker y Podman** mediante `Containerfile` OCI rootless (`USER appuser`).
+
+> **Estado actual:** **3/3 proyectos implementados y verificados (`21-neo4j-retail-graph` + `22-graphrag-neo4j` + `25-nlp-ticket-classification`, `70 passed`, `0 warnings`, `30/30` controles estáticos)** — especialización **100% completada**.
 
 ---
 
-## Mapa de subniveles y verticales (`extras/`)
+## Mapa arquitectónico (`data-science/`)
 
 ```mermaid
 flowchart TB
-    ROOT["projects/extras/ (16–28)"]
-    ADV["advanced/ (16–20)<br/>E-Commerce Data Lake · IoT Streaming<br/>Financial DW · ML Features · Capstone"]
-    SNW["snowflake/ (23)<br/>ELT Incremental con COPY INTO,<br/>Streams, Tasks y Dynamic Tables"]
-    DS["data-science/ (21, 22, 25)<br/>Neo4j Retail Graph · GraphRAG<br/>NLP Ticket Classification"]
-    FIN["finanzas/ (24)<br/>Market Risk (VaR/CVaR/Kupiec) & Backtesting"]
-    GEO["geoespacial/ (26)<br/>GIS Pipeline (GeoPandas/GeoParquet)"]
-    ENG["energia/ (27)<br/>Oil & Gas Arps Decline Curves & EUR"]
-    MIN["mineria/ (28)<br/>QA/QC Sondajes, Variograma & Kriging"]
+    P21["21. Neo4j Retail Graph Analytics (✅ Implementado)<br/>ETL Idempotente + Cuarentena → Neo4j 5 Property Graph<br/>GDS 2.x (Jaccard · Louvain · PageRank) → Recomendaciones Híbridas Top-N"]
+    P22["22. Hybrid GraphRAG con Neo4j (✅ Implementado)<br/>Extracción Estructurada LLM Validada → Neo4j Vector Index + Knowledge Graph<br/>Retrieval Híbrido Multi-Salto con Citas y Evaluación"]
+    P25["25. NLP Ticket Classification (✅ Implementado)<br/>Enmascaramiento PII Pre-ML → TF-IDF + Regresión Logística Calibrada<br/>Triage Automático + Compuerta Human-in-the-Loop + SHA-256 CWE-502"]
 
-    ROOT --> ADV
-    ROOT --> SNW
-    ROOT --> DS
-    ROOT --> FIN
-    ROOT --> GEO
-    ROOT --> ENG
-    ROOT --> MIN
+    P21 --> P22 --> P25
 ```
 
 ---
 
-## Catálogo completo de proyectos Extras (`16`–`28`)
+## Resumen comparativo: proyectos, arquitectura y justificación
 
-| # | Subcarpeta / Proyecto | Nivel / Dominio | Estado | Qué construye | Arquitectura utilizada | Stack principal |
-| :-: | :--- | :---: | :---: | :--- | :--- | :--- |
-| **16** | `advanced/16-ecommerce-data-lake` | Avanzado (Cloud) | 🗓️ Roadmap | Procesamiento de ~1M registros de e-commerce hacia Parquet particionado consultable en Athena. | **Serverless Data Lake (S3 Raw → Glue/PySpark → S3 Curated Parquet → Athena)**. | AWS S3, AWS Glue, PySpark, Parquet, Athena |
-| **17** | `advanced/17-iot-streaming` | Avanzado (Streaming) | 🗓️ Roadmap | Simulación de 100 sensores IoT con detección de anomalías en tiempo real, histórico S3 y alertas SNS. | **Serverless Event-Driven Streaming (Sensores → Kinesis → Lambda → S3 + SNS)**. | Amazon Kinesis, AWS Lambda, S3, SNS, Python |
-| **18** | `advanced/18-financial-warehouse` | Avanzado (DW) | 🗓️ Roadmap | Data Warehouse financiero dimensional con carga `COPY`, Spectrum y optimización `DISTKEY`/`SORTKEY`. | **Cloud Analytical DW (S3 → Redshift COPY → Star Schema → Spectrum/BI)**. | Amazon Redshift, S3, Spectrum, SQL, BI |
-| **19** | `advanced/19-ml-feature-engineering` | Avanzado (MLOps) | 🗓️ Roadmap | Pipeline distribuido de features RFM/temporales sin *data leakage* hacia Feature Store. | **Distributed Feature Pipeline (S3 → EMR/Spark → SageMaker Feature Store → ML)**. | AWS EMR, Apache Spark, PySpark, Feature Store |
-| **20** | `advanced/20-enterprise-capstone` | Avanzado (Capstone) | 🗓️ Roadmap | Plataforma empresarial integral batch + streaming + DW + IaC + CI/CD + monitoreo. | **Unified Enterprise Platform (Batch/Stream → Lakehouse → DW → BI + IaC/CI/CD)**. | AWS/Azure/GCP, Spark, Kafka, Airflow, dbt, Terraform |
-| **21** | [data-science/21-neo4j-retail-graph](data-science/21-neo4j-retail-graph/README.md) | Especialización (Grafos) | ✅ Implementado | Modelado de compras en grafo, recomendación híbrida por Jaccard/Cross-Sell/PageRank y comunidades Louvain (`20 passed`). | **Graph Analytics Pipeline (ETL Idempotente → Neo4j 5 → GDS Jaccard/Louvain/PageRank)**. | Neo4j 5, Cypher, Graph Data Science, Python, Rust |
-| **22** | [data-science/22-graphrag-neo4j](data-science/22-graphrag-neo4j/README.md) | Especialización (IA/Grafos) | ✅ Implementado | Preguntas multi-salto combinando Neo4j 5 Vector Index y grafo de conocimiento validado con citas y evaluación (`21 passed`). | **Hybrid GraphRAG (Extracción Validada → Neo4j 5 Vector Index + KG → Retrieval Multi-Salto)**. | Neo4j 5 Vector Index, Cypher, Python, JSON Schema, Rust |
-| **23** | `snowflake/23-snowflake-elt` | Semi-Senior (DW Cloud) | 🗓️ Roadmap | Pipeline ELT incremental en Snowflake con `COPY INTO`, Streams, Tasks, cuarentena y Dynamic Tables. | **Modern Cloud ELT (Stage → COPY INTO → Streams/Tasks → Quarantine + Dynamic Tables)**. | Snowflake, SQL, Python (`snowflake-connector-python`) |
-| **24** | `finanzas/24-market-risk-backtesting` | Vertical (Finanzas) | 🗓️ Roadmap | Calidad de precios, cálculo VaR/CVaR/drawdown, backtesting sin *look-ahead bias* y test de Kupiec. | **Quant Risk & Backtesting Pipeline (Validación → Series Parquet → Motor VaR/Kupiec)**. | Python, Pandas, NumPy, SciPy, Parquet |
-| **25** | `data-science/25-nlp-ticket-classification` | Especialización (NLP) | 🗓️ Roadmap | Clasificación de tickets en español con enmascaramiento PII y derivación manual por baja confianza. | **Governed NLP Pipeline (PII Masking → TF-IDF + Regresión Logística → Triage)**. | Python, `scikit-learn`, `joblib`, PII Masking |
-| **26** | `geoespacial/26-geospatial-pipeline` | Vertical (GIS) | 🗓️ Roadmap | Validación/reproyección CRS métrica, joins espaciales y análisis de cobertura de emergencias. | **Spatial ETL Pipeline (Validación CRS → Reproyección → Spatial Join → GeoParquet)**. | GeoPandas, Shapely, `pyproj`, GeoParquet |
-| **27** | `energia/27-oil-gas-decline-curves` | Vertical (Oil & Gas) | 🗓️ Roadmap | Ajuste de curvas de Arps por pozo, estimación EUR (`P90`/`P50`/`P10`) y alertas de bajo desempeño. | **Reservoir Analytics Pipeline (Producción → Arps Robust Fit → EUR Probabilístico)**. | Python, SciPy (mínimos cuadrados robustos), Pandas |
-| **28** | `mineria/28-mining-grade-model` | Vertical (Minería) | 🗓️ Roadmap | QA/QC de sondajes, variograma experimental, Kriging Ordinario vs IDW y curva tonelaje-ley. | **Geostatistical Modeling Pipeline (QA/QC → Variograma → Kriging/IDW → Tonelaje-Ley)**. | Python, SciPy (`cKDTree`, `curve_fit`), Pandas |
+| # | Proyecto | Estado | Qué hace | Arquitectura utilizada | Por qué se eligió esta arquitectura | Stack principal | Contenedor / Orquestación |
+| :-: | :--- | :---: | :--- | :--- | :--- | :--- | :--- |
+| **21** | [21-neo4j-retail-graph](21-neo4j-retail-graph/README.md) | ✅ Implementado (`20 passed`) | Modela compras retail en un grafo de propiedades, construye co-compras ponderadas (`CO_PURCHASED`), detecta comunidades de afinidad (**Louvain**), calcula productos ancla (**PageRank**) y genera recomendaciones **Top-N híbridas y explicables** con cobertura 100% incluso en *cold-start*. | **Graph Analytics Pipeline (ETL Idempotente + Cuarentena → Neo4j 5 Property Graph → Neo4j GDS 2.x Jaccard / Louvain / PageRank → Cascada Híbrida Top-N)**. | En retail, las relaciones multi-salto (`Customer → Order → Product ← Order ← Peer`) son costosas en SQL relacional y difíciles de explicar en modelos caja negra. Un *Property Graph* con GDS 2.x ofrece *traversals* nativos, comunidades de canasta (`Q = 0.7050`) y recomendaciones auditables (colaborativo Jaccard → cross-sell `CO_PURCHASED` → PageRank hub). | **Neo4j 5.26**, **Cypher**, **Neo4j GDS 2.x**, **Python 3.11**, **SQLite WAL**, **Rust (`portfolio_fast_core`, `orjson`)** | `Containerfile` rootless + `compose.yaml` Neo4j 5 + APOC/GDS (**Docker** y **Podman**) |
+| **22** | [22-graphrag-neo4j](22-graphrag-neo4j/README.md) | ✅ Implementado (`23 passed`) | Responde consultas complejas multi-salto (2–3 saltos) combinando búsqueda semántica vectorial con un grafo de conocimiento validado por esquema estricto, devolviendo citas verificables `[DOC-xxx#Cxx]`, abstención segura y benchmark Vector-Only vs Hybrid GraphRAG. | **Hybrid GraphRAG Architecture (Guardas OWASP LLM01/PII → Extracción KG Validada por JSON Schema → Neo4j 5 Vector Index + Knowledge Graph → Retrieval Híbrido Multi-Salto + RRF → Síntesis con Citas)**. | El RAG vectorial puro obtuvo solo `25.0%` en preguntas multi-salto frente a **`100.0%` en Hybrid GraphRAG** (`100.0%` fidelidad de citas y `100.0%` abstención segura), eliminando alucinaciones en saltos indirectos entre entidades. | **Neo4j 5.26 Vector Index**, **Cypher**, **Python 3.11**, **JSON Schema**, **SQLite WAL**, **Rust (`portfolio_fast_core`, `orjson`)** | `Containerfile` rootless + `compose.yaml` Neo4j 5 Vector Index (**Docker** y **Podman**) |
+| **25** | [25-nlp-ticket-classification](25-nlp-ticket-classification/README.md) | ✅ Implementado (`27 passed`) | Clasifica tickets de soporte en español en 5 colas y 4 prioridades aplicando enmascaramiento PII previo al modelo, verificación `SHA-256` antes de `joblib.load`, compuerta dual confianza/margen y auditoría SQLite WAL inmutable. | **Governed NLP Inference & Triage Pipeline (Validación + Dedup + PII Masking Pre-ML → TF-IDF + Logistic Regression Calibrada → Compuerta Confianza/Margen → Auto-Routing vs Human-in-the-Loop + Auditoría WORM)**. | Prioriza interpretabilidad, baja latencia en CPU, probabilidades calibradas confiables (`Macro-F1 = 100.0%` en evaluación y `0` términos PII en vocabulario) y seguridad contra deserialización (`CWE-502`), derivando casos ambiguos a revisión humana. | **Python 3.11**, `scikit-learn`, `joblib` (`SHA-256`), **JSON Schema**, **SQLite WAL**, **Rust (`portfolio_fast_core`, `orjson`)** | `Containerfile` rootless + `scripts/deploy_nlp.ps1` (**Docker** y **Podman**) |
 
 ---
 
-## Estructura de carpetas dentro de `projects/extras/`
+## Detalle técnico de proyectos implementados
 
-```text
-projects/extras/
-├── README.md
-├── README.en.md
-├── LICENSE
-├── advanced/          # 16–20: E-Commerce, IoT, Financial DW, ML Features, Capstone
-├── snowflake/         # 23: ELT incremental en Snowflake
-├── data-science/      # 21 (✅), 22 (✅), 25: Neo4j Graph, GraphRAG, NLP Tickets
-├── finanzas/          # 24: Market Risk & Backtesting
-├── geoespacial/       # 26: GIS & GeoParquet
-├── energia/           # 27: Oil & Gas Decline Curves
-└── mineria/           # 28: Geostatistics & Mining Grade Model
+### 21. Neo4j Retail Graph Analytics ([ES](21-neo4j-retail-graph/README.md) | [EN](21-neo4j-retail-graph/README.en.md))
+- **Objetivo:** Modelar canastas de compra de retail en un grafo de propiedades idempotente (`Customer`, `Order`, `Product`, `Category`, `Store`) para ejecutar analítica de grafos y recomendaciones personalizadas explicables.
+- **Arquitectura elegida:** *Graph Analytics Pipeline* con doble modo de ejecución:
+  - **`GRAPH_MODE=memory`:** motor local determinístico con paridad algorítmica completa (Jaccard exacto, Louvain multi-pasada, PageRank ponderado y recomendaciones híbridas de 3 etapas) + auditoría en SQLite WAL.
+  - **`GRAPH_MODE=neo4j`:** adaptador real `neo4j` (Bolt/TLS, *fail-fast* sin driver/credenciales) ejecutando scripts Cypher parametrizados (`cypher/01..04`), proyección moderna `gds.graph.project`, `gds.nodeSimilarity.write` (`JACCARD`), `gds.louvain.write`, `gds.pageRank.write` y consultas híbridas en vivo contra Neo4j 5.26.
+- **Calidad, seguridad y métricas verificadas:**
+  - **Seguridad OWASP & PII:** correos pseudonimizados con `SHA-256` (acelerado en Rust vía `portfolio_fast_core`), redacción de emails en cuarentena, prevención **CWE-943** (Cypher Injection), sanitización **CWE-1236** en todos los CSV exportados, contención **CWE-22** y `compose.yaml` endurecido (`127.0.0.1`, `user: "7474:7474"`, `cap_drop: [ALL]`, `no-new-privileges:true`).
+  - **Resultados verificados:** **`20 passed` (`pytest -W error`, 0 warnings)**, **`10/10` controles estáticos**, **`4` comunidades Louvain (`Q = 0.7050`)**, cobertura **100% Top-5** (`600` recomendaciones en `278.8 ms` para `1,200` órdenes / `120` clientes).
+- **CLI principal:** `retail-graph` (`--validate-graph`, `--orders 1200`, `--recommend CUST-0001`, `--top-k 5`, `--mode memory|neo4j`, `--json-summary`).
+
+### 22. Hybrid GraphRAG con Neo4j 5 ([ES](22-graphrag-neo4j/README.md) | [EN](22-graphrag-neo4j/README.en.md))
+- **Objetivo:** Responder preguntas multi-salto de arquitectura, gobernanza y runbooks SRE combinando búsqueda vectorial (`cosine`) con expansión de 1 a 3 saltos en un Grafo de Conocimiento validado, exigiendo citas exactas `[DOC-xxx#Cxx]` y abstención segura ante falta de evidencia.
+- **Arquitectura elegida:** *Hybrid GraphRAG Architecture* con doble modo (`memory` local determinístico y `neo4j` real con `CREATE VECTOR INDEX`, `db.create.setNodeVectorProperty` y `db.index.vector.queryNodes` + `RELATED_TO*1..N`) y fusión RRF guiada por relevancia semántica.
+- **Calidad, seguridad y métricas verificadas:**
+  - **Seguridad OWASP LLM01 & CWE:** bloqueo y cuarentena de *Prompt Injection* y *Cypher Injection* (`CWE-943`), redacción de emails/teléfonos previa al chunking, autores `SHA-256` (Rust `portfolio_fast_core`), protección anti-SSRF (`CWE-918`) para endpoints LLM HTTPS y `compose.yaml` endurecido (`user: "7474:7474"`, `cap_drop: [ALL]`, `127.0.0.1`).
+  - **Resultados verificados:** **`23 passed` (`pytest -W error`, 0 warnings)**, **`10/10` controles estáticos**, **Multi-Hop Recall `100.0%` vs `25.0%` (Vector-Only)**, **Recall Global `100.0%` vs `40.0%`**, **Fidelidad de Citas `100.0%`** y **Abstención Segura `100.0%`** en `69.8 ms`.
+- **CLI principal:** `graphrag-neo4j` (`--validate-graphrag`, `--evaluate`, `--ask "..."`, `--mode memory|neo4j`, `--max-hops 3`, `--json-summary`).
+
+### 25. NLP Ticket Classification & Governed Triage ([ES](25-nlp-ticket-classification/README.md) | [EN](25-nlp-ticket-classification/README.en.md))
+- **Objetivo:** Clasificar y priorizar tickets de soporte en español en 5 colas operativas (`facturacion_pagos`, `soporte_tecnico`, `acceso_seguridad`, `logistica_envios`, `cuenta_plan`) garantizando cero fuga de PII en features/modelos y derivando tickets ambiguos a revisión humana.
+- **Arquitectura elegida:** *Governed NLP Inference & Triage Pipeline* sin *data leakage*: validación por JSON Schema estricto + deduplicación dual (`ticket_id` + `content_sha256`) + enmascaramiento PII español previo a ML → `TfidfVectorizer` (1–2 gramas) + `CalibratedClassifierCV(LogisticRegression)` → auditoría de vocabulario 0-PII → persistencia `joblib` + manifiesto `SHA-256` (`CWE-502`) → compuerta dual (`confidence_threshold >= 0.62` y `min_class_margin >= 0.15`) → exportación CSV/JSON sanitizada + auditoría SQLite WAL inmutable (triggers `BEFORE UPDATE` / `BEFORE DELETE`).
+- **Calidad, seguridad y métricas verificadas:**
+  - **Seguridad OWASP & PII:** enmascaramiento de emails, teléfonos, DNI/CUIT, tarjetas Luhn y tokens/secretos antes de entrenar/inferir; verificación `SHA-256` obligatoria antes de `joblib.load()` (`CWE-502`); sanitización `CWE-1236` acelerada en Rust (`portfolio_fast_core`); contención `CWE-22`; validación estricta de rangos (`CWE-20`/`CWE-400`) y scripts endurecidos (`CWE-78`).
+  - **Resultados verificados:** **`27 passed` (`pytest -W error`, 0 warnings)**, **`10/10` controles estáticos**, **Macro-F1 `100.00%`**, **Auto-Routed Accuracy `100.00%`**, **`0` términos PII en vocabulario (`1,077` tokens)**, **`558` entidades PII enmascaradas** y **derivación automática de casos ambiguos (`15/147`) a `manual_review_queue.csv`**.
+- **CLI principal:** `nlp-ticket-triage` (`--validate-nlp`, `--train-size 600`, `--infer-size 150`, `--threshold 0.62`, `--min-margin 0.15`, `--predict "..."`, `--json-summary`).
+
+---
+
+## Reproducibilidad con Docker y Podman
+
+Desde la carpeta de cualquier proyecto implementado (por ejemplo, `21-neo4j-retail-graph/`):
+
+```bash
+# Construir imagen OCI rootless (reemplazar podman por docker si preferís Docker)
+podman build -f Containerfile -t retail-graph:latest .
+
+# Ejecutar auditoría estática dentro del contenedor sin privilegios (USER appuser)
+podman run --rm retail-graph:latest --validate-graph
+
+# Levantar Neo4j 5.26 + APOC + GDS en 127.0.0.1 (requiere exportar NEO4J_AUTH)
+export NEO4J_AUTH="neo4j/TuClaveSegura123!"
+podman compose -f compose.yaml up -d
 ```
-
-- **Guía de Especialización Data Science (`21`, `22`, `25`):** [Español](data-science/README.md) | [English](data-science/README.en.md) | [MIT License](data-science/LICENSE)
 
 ---
 
@@ -76,4 +85,4 @@ projects/extras/
 
 - **Autor y supervisor:** **Lucho** ([@luchoxiii](https://github.com/luchoxiii))
 - **Repositorio oficial:** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
-- **Licencia:** Todos los proyectos de este directorio están publicados bajo la autoría, supervisión y licencia del repositorio **luchoxiii/Data-Engineering** (**[MIT License](LICENSE)** — `Copyright (c) 2026 Lucho (@luchoxiii)`).
+- **Licencia:** Todos los proyectos y documentación de este directorio están publicados bajo la autoría, supervisión y licencia del repositorio **luchoxiii/Data-Engineering** (**[MIT License](LICENSE)** — `Copyright (c) 2026 Lucho (@luchoxiii)`). Cualquier uso, redistribución o modificación debe conservar esta atribución y cumplir con los términos de la licencia MIT.
