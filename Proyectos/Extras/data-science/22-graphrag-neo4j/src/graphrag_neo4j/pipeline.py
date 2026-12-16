@@ -264,6 +264,7 @@ def run_graphrag_pipeline(
             ),
         )
         conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
     logger.info(
         "Hybrid GraphRAG OK | modo=%s | docs=%d chunks=%d entidades=%d triples=%d dup=%d cuarentena=%d | "

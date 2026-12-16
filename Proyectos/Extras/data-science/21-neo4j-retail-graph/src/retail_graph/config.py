@@ -9,7 +9,17 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _detect_project_root() -> Path:
+    pkg_root = Path(__file__).resolve().parents[2]
+    if (pkg_root / "cypher").exists():
+        return pkg_root
+    cwd = Path.cwd().resolve()
+    if (cwd / "cypher").exists():
+        return cwd
+    return pkg_root
+
+
+PROJECT_ROOT = _detect_project_root()
 VALID_GRAPH_MODES = frozenset({"memory", "neo4j"})
 NEO4J_URI_RE = re.compile(r"^(bolt|bolt\+s|bolt\+ssc|neo4j|neo4j\+s|neo4j\+ssc)://[A-Za-z0-9._:-]+$")
 SAFE_DB_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{1,62}$")

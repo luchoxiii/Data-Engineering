@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from importlib import resources as importlib_resources
+from pathlib import Path
 from typing import Any
 
 from .config import GraphRAGConfig
@@ -59,16 +61,36 @@ class Neo4jGraphRAGAdapter:
 
         validate_cypher_identifier(config.neo4j_database.replace("-", "_").replace(".", "_"), "database")
         self._config = config
-        self._driver = GraphDatabase.driver(
-            config.neo4j_uri,
-            auth=(config.neo4j_user, config.neo4j_password),
-            connection_timeout=10.0,
-        )
+        driver_kwargs: dict[str, Any] = {
+            "auth": (config.neo4j_user, config.neo4j_password),
+            "connection_timeout": 10.0,
+            "max_connection_lifetime": 300.0,
+            "liveness_check_timeout": 60.0,
+        }
+        try:
+            self._driver = GraphDatabase.driver(config.neo4j_uri, **driver_kwargs)
+        except TypeError:
+            self._driver = GraphDatabase.driver(
+                config.neo4j_uri,
+                auth=(config.neo4j_user, config.neo4j_password),
+                connection_timeout=10.0,
+            )
         try:
             self._driver.verify_connectivity()
         except Exception as exc:
             self.close()
             raise RuntimeError(f"No se pudo conectar a Neo4j en '{config.neo4j_uri}': {exc}") from exc
+
+    def _read_cypher(self, filename: str) -> str:
+        clean_name = Path(filename).name
+        candidates = (
+            self._config.project_root / "cypher" / clean_name,
+            Path.cwd() / "cypher" / clean_name,
+        )
+        for path in candidates:
+            if path.exists():
+                return path.read_text(encoding="utf-8")
+        return importlib_resources.files("graphrag_neo4j.resources").joinpath(clean_name).read_text(encoding="utf-8")
 
     def close(self) -> None:
         self._driver.close()
@@ -93,9 +115,7 @@ class Neo4jGraphRAGAdapter:
                 # Mocks mínimos en pruebas unitarias que no devuelven estructura de SHOW VECTOR INDEXES
                 pass
 
-            script = (
-                self._config.project_root / "cypher" / "01_constraints_and_vector_index.cypher"
-            ).read_text(encoding="utf-8")
+            script = self._read_cypher("01_constraints_and_vector_index.cypher")
             script = script.replace("`vector.dimensions`: 128", f"`vector.dimensions`: {target_dim}")
             stmts = split_cypher_statements(script)
             for stmt in stmts:
@@ -110,9 +130,7 @@ class Neo4jGraphRAGAdapter:
         precomputed_embeddings: dict[str, list[float]] | None = None,
     ) -> None:
         """Ingesta atómica ACID con reintentos gestionados (execute_write): limpia obsoletos, carga KG y poda huérfanos."""
-        stmts = split_cypher_statements(
-            (self._config.project_root / "cypher" / "02_ingest_chunks_and_kg.cypher").read_text(encoding="utf-8")
-        )
+        stmts = split_cypher_statements(self._read_cypher("02_ingest_chunks_and_kg.cypher"))
         cleanup_stmt, chunks_stmt, mentions_stmt, triples_stmt, orphan_stmt = (
             stmts[0],
             stmts[1],
@@ -170,9 +188,7 @@ class Neo4jGraphRAGAdapter:
 
     def get_graph_counts(self) -> dict[str, int] | None:
         """Consulta conteos reales en Neo4j 5 usando cypher/04_kg_audit_and_analytics.cypher."""
-        stmts = split_cypher_statements(
-            (self._config.project_root / "cypher" / "04_kg_audit_and_analytics.cypher").read_text(encoding="utf-8")
-        )
+        stmts = split_cypher_statements(self._read_cypher("04_kg_audit_and_analytics.cypher"))
         with self._driver.session(database=self._config.neo4j_database) as session:
             rows = list(session.run(stmts[0]))
         if not rows:
@@ -202,11 +218,7 @@ class Neo4jGraphRAGAdapter:
             raise ValueError(f"Consulta bloqueada por política OWASP LLM01 / CWE-943 ({inj}).")
         allowed_list = sorted(allowed_classifications_for_role(role))
 
-        stmts = split_cypher_statements(
-            (self._config.project_root / "cypher" / "03_hybrid_vector_graph_retrieval.cypher").read_text(
-                encoding="utf-8"
-            )
-        )
+        stmts = split_cypher_statements(self._read_cypher("03_hybrid_vector_graph_retrieval.cypher"))
         vec_stmt = stmts[0]
         # Ajusta la profundidad máxima de saltos acotada de forma segura (entero validado 1..4)
         safe_hops = max(1, min(4, int(max_hops)))

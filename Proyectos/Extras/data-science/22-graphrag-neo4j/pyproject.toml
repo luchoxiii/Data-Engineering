@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "0.1.0"
 authors = [
     { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
 ]
-license = { text = "MIT" }
+license = "MIT"
 description = "Hybrid GraphRAG con Neo4j 5 Vector Index + Knowledge Graph: extracción validada, retrieval multi-salto con citas verificables y evaluación Vector-Only vs Hybrid GraphRAG."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,6 +36,9 @@ graphrag-neo4j = "graphrag_neo4j.pipeline:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+graphrag_neo4j = ["resources/*.cypher", "resources/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

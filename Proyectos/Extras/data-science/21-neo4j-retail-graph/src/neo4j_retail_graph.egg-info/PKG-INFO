@@ -3,7 +3,7 @@ Name: neo4j-retail-graph
 Version: 0.1.0
 Summary: Modelado de compras retail en grafo Neo4j 5 + GDS: similitud de Jaccard, comunidades Louvain, PageRank y recomendaciones Top-N.
 Author-email: "Lucho (@luchoxiii)" <146376201+luchoxiii@users.noreply.github.com>
-License: MIT
+License-Expression: MIT
 Project-URL: Homepage, https://github.com/luchoxiii/Data-Engineering
 Project-URL: Repository, https://github.com/luchoxiii/Data-Engineering
 Requires-Python: >=3.10
@@ -45,6 +45,11 @@ Incluye **motor local determinístico sin costo (`GRAPH_MODE=memory`)** con pari
         ├──▶ PageRank Ponderado (Productos Ancla de Cross-Sell)
         └──▶ Recomendaciones Top-N Explicables + Auditoría SQLite WAL
 ```
+
+### ¿Por qué esta arquitectura?
+- **Property Graph nativo sobre joins SQL multi-salto:** calcular similitud colaborativa (`Customer → Order → Product ← Order ← Peer`) y afinidad de canasta (`CO_PURCHASED`) en SQL relacional exige múltiples *self-joins* costosos; en Neo4j 5 los recorridos son $O(\text{grado})$ y auditables.
+- **Cascada híbrida de 3 etapas con 100% de cobertura (*cold-start* incluido):** combina recomendación colaborativa (**Jaccard**), cross-sell de canasta (**`CO_PURCHASED`**) y hubs de centralidad (**PageRank**), explicando el motivo de cada recomendación (`recommendation_reason`).
+- **Ingesta idempotente + resiliencia cloud:** `UNWIND $rows MERGE` dentro de `session.execute_write()` (reintento automático ante *leader switches* en Neo4j AuraDB) y cuarentena deduplicada con redacción PII.
 
 ---
 
@@ -95,11 +100,25 @@ $env:NEO4J_PASSWORD = "TuClaveSegura123!"
 retail-graph --mode neo4j --orders 1200 --recommend CUST-0001 --json-summary
 ```
 
-### Contenedor OCI rootless (Docker o Podman)
+### Contenedor OCI rootless y compilación Wheel (Docker o Podman)
 ```bash
+# Compilar wheel autocontenido (incluye scripts cypher/ vía importlib.resources)
+python -m pip wheel --no-deps --no-build-isolation .
+
+# Construir y auditar imagen OCI rootless (instalación compilada no-editable)
 podman build -f Containerfile -t retail-graph:latest .
 podman run --rm retail-graph:latest --validate-graph
 ```
+
+---
+
+## Integración Multi-Cloud (Neo4j AuraDB · AWS · Azure · GCP)
+
+| Plataforma / Servicio | Configuración recomendada | Notas de seguridad e integración |
+| :--- | :--- | :--- |
+| **Neo4j AuraDB (AWS / GCP / Azure)** | `GRAPH_MODE=neo4j`, `NEO4J_URI=neo4j+s://<id>.databases.neo4j.io` | Driver configurado con `max_connection_lifetime=300s`, `liveness_check_timeout=60s` y `execute_write()` para balanceadores cloud. Si Aura no tiene GDS/AuraDS, activa automáticamente el fallback Cypher puro de Jaccard. |
+| **AWS ECS / EKS · GCP Cloud Run · Azure Container Apps** | `EXPORT_DIR=/tmp/exports`, `QUARANTINE_DIR=/tmp/quarantine`, `AUDIT_DB_PATH=/tmp/audit.db` | El wheel empaqueta `resources/*.cypher` y `Containerfile` ejecuta bajo `USER appuser` (UID `10001`), compatible con filesystems raíz de solo lectura. |
+| **Gestión de Secretos Cloud** | AWS Secrets Manager / Azure Key Vault / GCP Secret Manager → `NEO4J_PASSWORD` | Nunca incluir credenciales en código ni en la imagen; `compose.yaml` exige `${NEO4J_AUTH:?}` y usa parámetros Neo4j 5.26 (`NEO4J_server_*`). |
 
 ---
 

@@ -291,6 +291,7 @@ def run_retail_graph_pipeline(
             ),
         )
         conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
     logger.info(
         "Neo4j Retail Graph OK | modo=%s | filas=%d (válidas=%d, dup=%d, cuarentena=%d) | "

@@ -19,7 +19,7 @@ COPY schemas ./schemas
 COPY scripts ./scripts
 COPY docs ./docs
 
-RUN pip install --no-cache-dir -e . \
+RUN pip install --no-cache-dir . \
     && mkdir -p /app/data/exports /app/data/quarantine /app/data/warehouse \
     && chown -R appuser:appgroup /app
 

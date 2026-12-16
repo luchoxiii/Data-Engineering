@@ -10,7 +10,17 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _detect_project_root() -> Path:
+    pkg_root = Path(__file__).resolve().parents[2]
+    if (pkg_root / "cypher").exists() and (pkg_root / "schemas").exists():
+        return pkg_root
+    cwd = Path.cwd().resolve()
+    if (cwd / "cypher").exists() and (cwd / "schemas").exists():
+        return cwd
+    return pkg_root
+
+
+PROJECT_ROOT = _detect_project_root()
 VALID_GRAPHRAG_MODES = frozenset({"memory", "neo4j"})
 VALID_EMBEDDING_MODES = frozenset({"local_hash", "sentence_transformers"})
 VALID_LLM_MODES = frozenset({"grounded_extractive", "openai_compatible"})

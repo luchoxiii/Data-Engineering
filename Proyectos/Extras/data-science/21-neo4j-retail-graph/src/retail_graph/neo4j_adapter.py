@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from importlib import resources as importlib_resources
+from pathlib import Path
 from typing import Any
 
 from .config import RetailGraphConfig
@@ -41,11 +43,21 @@ class Neo4jGraphAdapter:
 
         validate_cypher_identifier(config.neo4j_database.replace("-", "_").replace(".", "_"), "database")
         self._config = config
-        self._driver = GraphDatabase.driver(
-            config.neo4j_uri,
-            auth=(config.neo4j_user, config.neo4j_password),
-            connection_timeout=10.0,
-        )
+        driver_kwargs: dict[str, Any] = {
+            "auth": (config.neo4j_user, config.neo4j_password),
+            "connection_timeout": 10.0,
+            "max_connection_lifetime": 300.0,
+            "liveness_check_timeout": 60.0,
+        }
+        try:
+            self._driver = GraphDatabase.driver(config.neo4j_uri, **driver_kwargs)
+        except TypeError:
+            # Compatibilidad con mocks/drivers simplificados que solo aceptan auth/connection_timeout
+            self._driver = GraphDatabase.driver(
+                config.neo4j_uri,
+                auth=(config.neo4j_user, config.neo4j_password),
+                connection_timeout=10.0,
+            )
         try:
             self._driver.verify_connectivity()
         except Exception as exc:
@@ -55,9 +67,19 @@ class Neo4jGraphAdapter:
     def close(self) -> None:
         self._driver.close()
 
+    def _read_cypher(self, filename: str) -> str:
+        clean_name = Path(filename).name
+        candidates = (
+            self._config.project_root / "cypher" / clean_name,
+            Path.cwd() / "cypher" / clean_name,
+        )
+        for path in candidates:
+            if path.exists():
+                return path.read_text(encoding="utf-8")
+        return importlib_resources.files("retail_graph.resources").joinpath(clean_name).read_text(encoding="utf-8")
+
     def _run_cypher_file(self, rel_path: str, params: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
-        script_path = self._config.project_root / rel_path
-        stmts = split_cypher_statements(script_path.read_text(encoding="utf-8"))
+        stmts = split_cypher_statements(self._read_cypher(rel_path))
         results: list[list[dict[str, Any]]] = []
         with self._driver.session(database=self._config.neo4j_database) as session:
             for stmt in stmts:
@@ -66,14 +88,12 @@ class Neo4jGraphAdapter:
         return results
 
     def apply_constraints(self) -> int:
-        outputs = self._run_cypher_file("cypher/01_constraints_and_indexes.cypher")
+        outputs = self._run_cypher_file("01_constraints_and_indexes.cypher")
         return len(outputs)
 
     def load_order_lines(self, lines: list[CleanOrderLine]) -> None:
         """Carga en lotes <=500 filas con UNWIND $rows AS row MERGE y reconstruye aristas CO_PURCHASED."""
-        stmts = split_cypher_statements(
-            (self._config.project_root / "cypher" / "02_load_retail_graph.cypher").read_text(encoding="utf-8")
-        )
+        stmts = split_cypher_statements(self._read_cypher("02_load_retail_graph.cypher"))
         load_stmt = stmts[0]
         post_stmts = stmts[1:]
 
@@ -89,7 +109,9 @@ class Neo4jGraphAdapter:
                     runner.run(stmt).consume()
 
         with self._driver.session(database=self._config.neo4j_database) as session:
-            if hasattr(session, "begin_transaction"):
+            if hasattr(session, "execute_write"):
+                session.execute_write(_exec_all)
+            elif hasattr(session, "begin_transaction"):
                 with session.begin_transaction() as tx:
                     _exec_all(tx)
                     tx.commit()
@@ -156,9 +178,7 @@ class Neo4jGraphAdapter:
         """Ejecuta las 3 etapas híbridas directamente en Neo4j 5 (Jaccard -> CO_PURCHASED -> PageRank hub)."""
         if top_k <= 0:
             return []
-        stmts = split_cypher_statements(
-            (self._config.project_root / "cypher" / "04_recommendations_and_bi.cypher").read_text(encoding="utf-8")
-        )
+        stmts = split_cypher_statements(self._read_cypher("04_recommendations_and_bi.cypher"))
         collab_stmt, copurchase_stmt, pagerank_stmt = stmts[0], stmts[1], stmts[2]
 
         recs: list[RecommendationItem] = []

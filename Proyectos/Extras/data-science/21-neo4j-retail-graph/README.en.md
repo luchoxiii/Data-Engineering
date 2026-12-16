@@ -27,6 +27,11 @@ Synthetic Retail Orders (with controlled duplicates & malformed rows)
         └──▶ Explainable Top-N Recommendations + SQLite WAL Audit
 ```
 
+### Why This Architecture?
+- **Native Property Graph over multi-hop SQL joins:** computing collaborative similarity (`Customer → Order → Product ← Order ← Peer`) and basket affinity (`CO_PURCHASED`) in relational SQL requires costly self-joins; in Neo4j 5 traversals run in $O(\text{degree})$ and stay fully explainable.
+- **3-stage hybrid cascade with 100% coverage (including cold-start):** combines collaborative **Jaccard**, basket cross-sell (**`CO_PURCHASED`**), and weighted **PageRank** hubs, returning an auditable `recommendation_reason` per item.
+- **Idempotent ingestion & cloud resilience:** batched `UNWIND $rows MERGE` inside `session.execute_write()` (automatic retries across Neo4j AuraDB leader switches) plus PII-redacted quarantine.
+
 ---
 
 ## Key Deliverables
@@ -76,11 +81,25 @@ $env:NEO4J_PASSWORD = "YourStrongPass123!"
 retail-graph --mode neo4j --orders 1200 --recommend CUST-0001 --json-summary
 ```
 
-### Rootless OCI Container (Docker or Podman)
+### Rootless OCI Container & Wheel Build (Docker or Podman)
 ```bash
+# Build self-contained wheel (bundles cypher/ scripts via importlib.resources)
+python -m pip wheel --no-deps --no-build-isolation .
+
+# Build and audit rootless OCI image (non-editable compiled install)
 podman build -f Containerfile -t retail-graph:latest .
 podman run --rm retail-graph:latest --validate-graph
 ```
+
+---
+
+## Multi-Cloud Integration (Neo4j AuraDB · AWS · Azure · GCP)
+
+| Platform / Service | Recommended Configuration | Security & Integration Notes |
+| :--- | :--- | :--- |
+| **Neo4j AuraDB (AWS / GCP / Azure)** | `GRAPH_MODE=neo4j`, `NEO4J_URI=neo4j+s://<id>.databases.neo4j.io` | Driver uses `max_connection_lifetime=300s`, `liveness_check_timeout=60s`, and managed `execute_write()` for cloud load balancers. Falls back cleanly to pure Cypher Jaccard if AuraDS/GDS is not enabled. |
+| **AWS ECS / EKS · GCP Cloud Run · Azure Container Apps** | `EXPORT_DIR=/tmp/exports`, `QUARANTINE_DIR=/tmp/quarantine`, `AUDIT_DB_PATH=/tmp/audit.db` | Wheel bundles `resources/*.cypher` and `Containerfile` runs as non-root `USER appuser` (UID `10001`), compatible with read-only root filesystems. |
+| **Cloud Secret Managers** | AWS Secrets Manager / Azure Key Vault / GCP Secret Manager → `NEO4J_PASSWORD` | Zero hardcoded secrets; `compose.yaml` requires `${NEO4J_AUTH:?}` and uses Neo4j 5.26 settings (`NEO4J_server_*`). |
 
 ---
 

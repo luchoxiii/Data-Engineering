@@ -32,6 +32,11 @@ Documentos Técnicos / Runbooks / Postmortems
               Benchmark Vector-Only vs Hybrid GraphRAG + Auditoría SQLite WAL
 ```
 
+### ¿Por qué esta arquitectura?
+- **Supera el techo del RAG vectorial puro en preguntas multi-salto:** en el benchmark del proyecto, Vector-Only logra `25.0%` de recall multi-salto frente a **`100.0%` en Hybrid GraphRAG** (`100.0%` fidelidad de citas y `100.0%` abstención segura), al recorrer explícitamente relaciones validadas (`1..3` saltos).
+- **Seguridad OWASP LLM01 / LLM06 y RBAC por diseño:** bloquea *Prompt/Cypher Injection* antes de indexar, aplica control de acceso por clasificación (`allowed_chunk_ids`) en cada arista del camino multi-salto y poda nodos `:Entity` huérfanos tras re-ingesta.
+- **Compatibilidad real con nubes LLM y Neo4j AuraDB:** soporta autenticación `api-key` para **Azure OpenAI** y `Bearer` para **OpenAI / GCP Vertex AI / AWS Bedrock Gateway**, con bloqueo anti-SSRF hacia metadatos cloud (`169.254.169.254`, `metadata.google.internal`).
+
 ---
 
 ## Entregables implementados
@@ -39,8 +44,8 @@ Documentos Técnicos / Runbooks / Postmortems
 - **Esquema estricto y scripts Neo4j 5.26 (`schemas/` + `cypher/`):**
   - [kg_extraction_v1.schema.json](schemas/kg_extraction_v1.schema.json): contrato estricto (`additionalProperties: false`) para entidades, relaciones tipadas y umbrales de confianza.
   - [01_constraints_and_vector_index.cypher](cypher/01_constraints_and_vector_index.cypher): constraints `UNIQUE`, índice `FULLTEXT` y **Vector Index nativo Neo4j 5** (`chunk_embedding_idx`, `cosine`).
-  - [02_ingest_chunks_and_kg.cypher](cypher/02_ingest_chunks_and_kg.cypher): ingesta idempotente parametrizada (`UNWIND $chunks`, `db.create.setNodeVectorProperty`, `UNWIND $mentions`, `UNWIND $triples`).
-  - [03_hybrid_vector_graph_retrieval.cypher](cypher/03_hybrid_vector_graph_retrieval.cypher): `db.index.vector.queryNodes` + expansión multi-salto `RELATED_TO*1..2` con trazabilidad de `source_chunk_id`.
+  - [02_ingest_chunks_and_kg.cypher](cypher/02_ingest_chunks_and_kg.cypher): ingesta idempotente atómica (`execute_write`) con limpieza por `doc_id`, `db.create.setNodeVectorProperty` y poda `orphan_entities_removed`.
+  - [03_hybrid_vector_graph_retrieval.cypher](cypher/03_hybrid_vector_graph_retrieval.cypher): `db.index.vector.queryNodes` con oversampling RBAC + expansión multi-salto `RELATED_TO*1..3` con `allowed_chunk_ids` pre-calculados y guarda anti-ciclos (`seed <> neighbor`).
   - [04_kg_audit_and_analytics.cypher](cypher/04_kg_audit_and_analytics.cypher): auditoría de cobertura, hubs arquitectónicos y detección de chunks huérfanos.
 - **Motor Python, Evaluador y Seguridad (`src/graphrag_neo4j/`):**
   - `extractor.py`, `embeddings.py`, `graphrag_engine.py`, `synthesizer.py`, `evaluator.py`, `neo4j_adapter.py`, `security.py`, `validator.py` y `pipeline.py`.
@@ -81,11 +86,26 @@ $env:NEO4J_PASSWORD = "TuClaveSegura123!"
 graphrag-neo4j --mode neo4j --evaluate --json-summary
 ```
 
-### Contenedor OCI rootless (Docker o Podman)
+### Contenedor OCI rootless y compilación Wheel (Docker o Podman)
 ```bash
+# Compilar wheel autocontenido (empaqueta cypher/*.cypher y schema JSON)
+python -m pip wheel --no-deps --no-build-isolation .
+
+# Construir y auditar imagen OCI rootless (instalación compilada no-editable)
 podman build -f Containerfile -t graphrag-neo4j:latest .
 podman run --rm graphrag-neo4j:latest --validate-graphrag
 ```
+
+---
+
+## Integración Multi-Cloud (Neo4j AuraDB · Azure OpenAI · GCP Vertex · AWS)
+
+| Proveedor Cloud | Variables de entorno | Detalle de integración y seguridad |
+| :--- | :--- | :--- |
+| **Neo4j AuraDB (AWS / GCP / Azure)** | `GRAPHRAG_MODE=neo4j`, `NEO4J_URI=neo4j+s://<id>.databases.neo4j.io` | Usa `execute_write()`, guarda anti-vector-nulo para índice coseno Neo4j 5.26, `CALL db.awaitIndexes(300)` y `max_connection_lifetime=300s`. |
+| **Azure OpenAI** | `LLM_MODE=openai_compatible`, `LLM_ENDPOINT_URL=https://<res>.openai.azure.com/openai/deployments/<dep>/chat/completions?api-version=2024-06-01`, `LLM_API_KEY=<key>` | `synthesizer.py` detecta `*.openai.azure.com` / `*.cognitiveservices.azure.com` y envía automáticamente el encabezado **`api-key`**. |
+| **GCP Vertex AI / OpenAI / AWS Bedrock Gateway** | `LLM_MODE=openai_compatible`, `LLM_ENDPOINT_URL=https://...`, `LLM_API_KEY=<token>` | Envía `Authorization: Bearer <token>`, exige HTTPS y bloquea SSRF (`CWE-918`) hacia IPs privadas, `169.254.169.254` y `metadata.google.internal`. |
+| **Contenedores Cloud (ECS / Cloud Run / ACA)** | `EXPORT_DIR=/tmp/exports`, `QUARANTINE_DIR=/tmp/quarantine`, `AUDIT_DB_PATH=/tmp/audit.db` | Los scripts Cypher y el JSON Schema viajan embebidos en el wheel (`importlib.resources`) con `wal_checkpoint(TRUNCATE)` al cierre. |
 
 ---
 

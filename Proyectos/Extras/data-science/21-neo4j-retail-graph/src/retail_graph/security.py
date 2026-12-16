@@ -23,8 +23,10 @@ SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 SAFE_CYPHER_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,62}$")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{4}(?!\d)")
-RAW_PAN_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+PHONE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:\+?\d{1,3}[\s.-]?(?:9[\s.-]?)?)?(?:\(?\d{2,4}\)?[\s.-]?)(?:15[\s.-]?)?\d{3,4}[\s.-]?\d{4}(?![A-Za-z0-9])"
+)
+RAW_PAN_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9])(?:\d[ -]?){13,19}(?![A-Za-z0-9])")
 SECRET_TOKEN_RE = re.compile(
     r"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:sk|pk|ghp|gho|glpat|xoxb|xoxp)[-_][A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16})\b"
 )

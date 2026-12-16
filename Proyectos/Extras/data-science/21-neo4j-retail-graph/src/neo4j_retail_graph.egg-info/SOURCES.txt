@@ -15,5 +15,10 @@ src/retail_graph/neo4j_adapter.py
 src/retail_graph/pipeline.py
 src/retail_graph/security.py
 src/retail_graph/validator.py
+src/retail_graph/resources/01_constraints_and_indexes.cypher
+src/retail_graph/resources/02_load_retail_graph.cypher
+src/retail_graph/resources/03_gds_similarity_louvain.cypher
+src/retail_graph/resources/04_recommendations_and_bi.cypher
+src/retail_graph/resources/__init__.py
 tests/test_retail_graph.py
 tests/test_security.py
