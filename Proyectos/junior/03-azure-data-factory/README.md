@@ -23,6 +23,28 @@ flowchart LR
     H --> I[("Azure SQL: adf.sales_curated + adf.pipeline_runs")]
 ```
 
+## Estructura del proyecto
+
+```text
+03-azure-data-factory/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── adf/                     # linked_services/, datasets/, pipelines/, triggers/ (JSON declarativos)
+├── scripts/                 # setup_azure.ps1, deploy_adf_artifacts.ps1, cleanup_azure.ps1
+├── sql/                     # 01_schema_azure_sql.sql, 02_analytics_queries.sql
+├── src/adf_pipeline/        # config, adls_storage, transform, sql_loader, adf_validator, pipeline, logger
+└── tests/                   # Validación ADF, emulación local, MERGE idempotente y suite OWASP
+```
+
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **ELT declarativo parametrizado (`processingDate`)** | Scripts de copia con rutas fijas | Permite backfills por fecha y promoción limpia entre `dev`/`prod` sin modificar código ni JSONs. |
+| **System-Assigned Managed Identity + Key Vault** | Account keys, SAS tokens o passwords SQL | Elimina credenciales estáticas (OWASP A02 / CWE-798) y aplica RBAC acotado al contenedor `datalake`. |
+| **Staging SQL (`adf.stg_sales`) + `MERGE` transaccional** | Carga directa a la tabla curada | Garantiza consolidación atómica e idempotente (`usp_merge_sales_from_staging`) sin duplicados ante re-ejecuciones. |
+| **Validador estático `adf_validator.py` + Rust opcional** | Desplegar JSONs sin auditoría previa | Bloquea secretos o TLS débil antes de subir a Azure y acelera sanitización `CWE-1236` con `portfolio_fast_core`. |
+
 ## Artefactos de Azure Data Factory (`adf/`)
 
 - **Linked Services (`adf/linked_services/`):**

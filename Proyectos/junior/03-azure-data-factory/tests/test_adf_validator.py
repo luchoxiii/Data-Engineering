@@ -42,3 +42,74 @@ def test_validator_catches_broken_dataset_reference(tmp_path: Path) -> None:
     report = validate_adf_directory(tmp_path)
     assert not report.is_valid
     assert any("ls_missing" in err for err in report.errors)
+
+
+def test_validator_rejects_azure_adf_schema_incompatibilities(tmp_path: Path) -> None:
+    for sub in ("linked_services", "datasets", "pipelines", "triggers"):
+        (tmp_path / sub).mkdir()
+
+    # 1. AzureBlobFS con authenticationType inválido + expresión sin wrapper Expression
+    (tmp_path / "linked_services" / "ls_bad_adls.json").write_text(
+        json.dumps(
+            {
+                "name": "ls_bad_adls",
+                "properties": {
+                    "type": "AzureBlobFS",
+                    "typeProperties": {
+                        "url": "@{concat('https://', linkedService().storageAccountName, '.dfs.core.windows.net')}",
+                        "authenticationType": "SystemAssignedManagedIdentity",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 2. AzureSqlDatabase sin version='2.0'
+    (tmp_path / "linked_services" / "ls_bad_sql.json").write_text(
+        json.dumps(
+            {
+                "name": "ls_bad_sql",
+                "properties": {
+                    "type": "AzureSqlDatabase",
+                    "typeProperties": {
+                        "server": "srv.database.windows.net",
+                        "database": "db",
+                        "encrypt": "mandatory",
+                        "trustServerCertificate": False,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 3. StoredProcedure con tipo 'Date' inválido en ADF
+    (tmp_path / "pipelines" / "pl_bad.json").write_text(
+        json.dumps(
+            {
+                "name": "pl_bad",
+                "properties": {
+                    "activities": [
+                        {
+                            "name": "BadSP",
+                            "type": "SqlServerStoredProcedure",
+                            "linkedServiceName": {"referenceName": "ls_bad_sql"},
+                            "typeProperties": {
+                                "storedProcedureName": "[adf].[usp_test]",
+                                "storedProcedureParameters": {
+                                    "processing_date": {"value": "2025-02-28", "type": "Date"}
+                                },
+                            },
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = validate_adf_directory(tmp_path)
+    assert not report.is_valid
+    assert any("Expression" in e for e in report.errors)
+    assert any("authenticationType" in e for e in report.errors)
+    assert any("version='2.0'" in e for e in report.errors)
+    assert any("tipo inválido 'Date'" in e for e in report.errors)

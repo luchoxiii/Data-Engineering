@@ -1,5 +1,5 @@
 -- ============================================================================
--- Consultas analíticas y de monitoreo sobre adf.sales_curated y adf.pipeline_runs
+-- Consultas analíticas y de monitoreo sobre adf.sales_curated, adf.sales_quarantine y adf.pipeline_runs
 -- ============================================================================
 
 -- 1. Ventas agregadas por región y fecha de procesamiento
@@ -27,3 +27,16 @@ SELECT
     error_message
 FROM adf.pipeline_runs
 ORDER BY started_at_utc DESC;
+
+-- 3. Inspección de registros aislados en cuarentena con motivo de rechazo
+SELECT
+    processing_date,
+    sale_id,
+    sale_date,
+    store_code,
+    quantity,
+    unit_price,
+    rejection_reason,
+    quarantined_utc
+FROM adf.sales_quarantine
+ORDER BY quarantined_utc DESC;

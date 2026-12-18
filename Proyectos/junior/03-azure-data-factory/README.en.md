@@ -22,6 +22,28 @@ flowchart LR
     G --> H[("Azure SQL: adf.sales_curated + adf.pipeline_runs")]
 ```
 
+## Project Structure
+
+```text
+03-azure-data-factory/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── adf/                     # linked_services/, datasets/, pipelines/, triggers/ (declarative JSON)
+├── scripts/                 # setup_azure.ps1, deploy_adf_artifacts.ps1, cleanup_azure.ps1
+├── sql/                     # 01_schema_azure_sql.sql, 02_analytics_queries.sql
+├── src/adf_pipeline/        # config, adls_storage, transform, sql_loader, adf_validator, pipeline, logger
+└── tests/                   # ADF artifact validation, local emulation, idempotent MERGE & OWASP suite
+```
+
+## Architectural Decisions (ADR & Trade-Offs)
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Parameterized Declarative ELT (`processingDate`)** | Hardcoded file-copy scripts | Supports date-based backfills and clean `dev`/`prod` promotion without code edits. |
+| **System-Assigned Managed Identity + Key Vault** | Storage account keys, SAS, or SQL passwords | Eliminates static secrets (OWASP A02 / CWE-798) with container-scoped RBAC. |
+| **SQL Staging (`adf.stg_sales`) + Transactional `MERGE`** | Direct inserts into curated table | Guarantees atomic, idempotent consolidation (`usp_merge_sales_from_staging`) with zero duplicates on retries. |
+| **Static `adf_validator.py` + Optional Rust** | Deploying raw ADF JSON unchecked | Catches leaked credentials or weak TLS pre-deploy and accelerates `CWE-1236` quarantine sanitization via `portfolio_fast_core`. |
+
 ## ADF Artifacts (`adf/`)
 
 - **Linked Services (`adf/linked_services/`):** `ls_key_vault.json`, `ls_adls_gen2.json`, and `ls_azure_sql.json` using System-Assigned Managed Identity, `encrypt: "mandatory"`, and `trustServerCertificate: false`.

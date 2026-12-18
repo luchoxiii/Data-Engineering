@@ -24,6 +24,10 @@ FORBIDDEN_SECRET_KEYS: frozenset[str] = frozenset(
 SECRET_CONNSTR_PATTERN = re.compile(
     r"(password|pwd|accountkey|sharedaccesssignature)\s*=", re.IGNORECASE
 )
+VALID_SP_PARAM_TYPES: frozenset[str] = frozenset(
+    {"String", "Int", "Int64", "Single", "Double", "Decimal", "Guid", "Boolean", "DateTime"}
+)
+RAW_ADF_EXPR_RE = re.compile(r"^@(?:\{|concat\(|pipeline\(|dataset\(|linkedService\(|trigger\(|formatDateTime\()")
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,24 @@ def _scan_for_hardcoded_secrets(obj: Any, path: str, errors: list[str]) -> None:
             _scan_for_hardcoded_secrets(item, f"{path}[{idx}]", errors)
 
 
+def _scan_raw_expressions(obj: Any, path: str, errors: list[str]) -> None:
+    """Detecta expresiones dinámicas ADF sin envolver en `{value, type: 'Expression'}` (fallan en Azure real)."""
+    if isinstance(obj, dict):
+        if obj.get("type") == "Expression" and isinstance(obj.get("value"), str):
+            return
+        for key, value in obj.items():
+            full_path = f"{path}.{key}"
+            if isinstance(value, str) and RAW_ADF_EXPR_RE.match(value.strip()):
+                errors.append(
+                    f"[ADF Schema] Expresión dinámica sin objeto Expression en '{full_path}': '{value}'."
+                )
+            else:
+                _scan_raw_expressions(value, full_path, errors)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _scan_raw_expressions(item, f"{path}[{idx}]", errors)
+
+
 def _load_folder(folder: Path, errors: list[str]) -> dict[str, dict[str, Any]]:
     artifacts: dict[str, dict[str, Any]] = {}
     if not folder.exists():
@@ -79,6 +101,7 @@ def _load_folder(folder: Path, errors: list[str]) -> dict[str, dict[str, Any]]:
             continue
 
         _scan_for_hardcoded_secrets(data, json_file.name, errors)
+        _scan_raw_expressions(data.get("properties", {}), json_file.name, errors)
         artifacts[name] = data
 
     return artifacts
@@ -93,18 +116,26 @@ def validate_adf_directory(adf_dir: Path) -> ValidationReport:
     pipelines = _load_folder(adf_dir / "pipelines", errors)
     triggers = _load_folder(adf_dir / "triggers", errors)
 
-    # Controles OWASP A02 sobre Linked Services
+    # Controles OWASP A02 y compatibilidad de esquema real de Azure Data Factory sobre Linked Services
     for ls_name, ls in linked_services.items():
         props = ls.get("properties", {})
         ls_type = props.get("type")
         type_props = props.get("typeProperties", {})
         if ls_type == "AzureSqlDatabase":
+            if props.get("version") != "2.0" and "connectionString" not in type_props:
+                errors.append(
+                    f"[ADF Schema] Linked Service '{ls_name}' usa server/database sin version='2.0' (requerido en Azure)."
+                )
             if type_props.get("encrypt") != "mandatory":
                 errors.append(f"[OWASP A02] Linked Service '{ls_name}' debe exigir encrypt='mandatory'.")
             if type_props.get("trustServerCertificate") is not False:
                 errors.append(
                     f"[OWASP A02] Linked Service '{ls_name}' debe fijar trustServerCertificate=false."
                 )
+        if ls_type == "AzureBlobFS" and "authenticationType" in type_props:
+            errors.append(
+                f"[ADF Schema] Linked Service '{ls_name}' (AzureBlobFS) no admite 'authenticationType' en ARM/ADF."
+            )
 
     # Integridad referencial: Datasets -> Linked Services
     for ds_name, ds in datasets.items():
@@ -137,6 +168,27 @@ def validate_adf_directory(adf_dir: Path) -> ValidationReport:
                 errors.append(
                     f"Actividad '{pl_name}.{act_name}' referencia Linked Service inexistente: '{ls_ref}'."
                 )
+            act_type = act.get("type")
+            act_tp = act.get("typeProperties", {})
+            if act_type == "Copy":
+                src_cfg = act_tp.get("source", {})
+                sink_cfg = act_tp.get("sink", {})
+                if src_cfg.get("type") == "DelimitedTextSource" and "storeSettings" not in src_cfg:
+                    errors.append(
+                        f"[ADF Schema] Actividad '{pl_name}.{act_name}' DelimitedTextSource requiere 'storeSettings'."
+                    )
+                if sink_cfg.get("type") == "DelimitedTextSink" and "storeSettings" not in sink_cfg:
+                    errors.append(
+                        f"[ADF Schema] Actividad '{pl_name}.{act_name}' DelimitedTextSink requiere 'storeSettings'."
+                    )
+            if act_type == "SqlServerStoredProcedure":
+                for p_name, p_spec in act_tp.get("storedProcedureParameters", {}).items():
+                    p_type = p_spec.get("type") if isinstance(p_spec, dict) else None
+                    if p_type not in VALID_SP_PARAM_TYPES:
+                        errors.append(
+                            f"[ADF Schema] Parámetro SP '{pl_name}.{act_name}.{p_name}' usa tipo inválido '{p_type}' "
+                            f"(permitidos: {sorted(VALID_SP_PARAM_TYPES)})."
+                        )
 
     # Integridad referencial: Triggers -> Pipelines
     for tr_name, tr in triggers.items():

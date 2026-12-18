@@ -104,7 +104,7 @@ Before publishing, all 5 projects passed end-to-end verification across:
   - `A04 / CWE-400 / CWE-674`: file size and HTTP payload caps plus JSON nesting bomb (`RecursionError`) protection.
   - `A05 / CWE-250`: rootless containers (`USER appuser`) and `127.0.0.1`-bound Compose services with `no-new-privileges:true`.
   - `A10 / CWE-918`: HTTPS allowlist anti-SSRF blocking private IPs, loopback, cloud metadata endpoints, and HTTP redirects (`05`).
-- **Code quality & testing:** clean Python, JSON, YAML, TOML, and PowerShell AST validation; strict `pytest -W error` passing across all 5 projects (**96 passed, 0 failed, 0 warnings**).
+- **Code quality & testing:** clean Python, JSON, YAML, TOML, and PowerShell AST validation; strict `pytest -W error` passing across all 5 projects (**102 passed, 0 failed, 0 warnings**).
 
 ---
 

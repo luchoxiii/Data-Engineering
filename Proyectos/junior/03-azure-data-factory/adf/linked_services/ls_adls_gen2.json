@@ -2,7 +2,7 @@
   "name": "ls_adls_gen2",
   "type": "Microsoft.DataFactory/factories/linkedservices",
   "properties": {
-    "description": "ADLS Gen2 Linked Service autenticado por Managed Identity sin claves compartidas",
+    "description": "ADLS Gen2 Linked Service autenticado por System-Assigned Managed Identity (default en AzureBlobFS sin claves)",
     "type": "AzureBlobFS",
     "parameters": {
       "storageAccountName": {
@@ -11,8 +11,10 @@
       }
     },
     "typeProperties": {
-      "url": "@{concat('https://', linkedService().storageAccountName, '.dfs.core.windows.net')}",
-      "authenticationType": "SystemAssignedManagedIdentity"
+      "url": {
+        "value": "@concat('https://', linkedService().storageAccountName, '.dfs.core.windows.net')",
+        "type": "Expression"
+      }
     }
   }
 }

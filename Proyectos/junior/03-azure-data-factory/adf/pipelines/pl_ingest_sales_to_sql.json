@@ -2,7 +2,7 @@
   "name": "pl_ingest_sales_to_sql",
   "type": "Microsoft.DataFactory/factories/pipelines",
   "properties": {
-    "description": "Pipeline parametrizado: valida CSV de origen, copia a ADLS Gen2 raw, carga staging y ejecuta MERGE idempotente en Azure SQL",
+    "description": "Pipeline parametrizado: valida CSV de origen, copia a ADLS Gen2 raw, carga staging tolerante y ejecuta MERGE/cuarentena idempotente en Azure SQL",
     "parameters": {
       "targetContainer": {
         "type": "String",
@@ -30,9 +30,18 @@
             "referenceName": "ds_source_sales_csv",
             "type": "DatasetReference",
             "parameters": {
-              "containerName": "@pipeline().parameters.targetContainer",
-              "folderPath": "@pipeline().parameters.sourceFolderPath",
-              "fileName": "@pipeline().parameters.sourceFileName"
+              "containerName": {
+                "value": "@pipeline().parameters.targetContainer",
+                "type": "Expression"
+              },
+              "folderPath": {
+                "value": "@pipeline().parameters.sourceFolderPath",
+                "type": "Expression"
+              },
+              "fileName": {
+                "value": "@pipeline().parameters.sourceFileName",
+                "type": "Expression"
+              }
             }
           },
           "timeout": "0.00:05:00",
@@ -59,9 +68,18 @@
             "referenceName": "ds_source_sales_csv",
             "type": "DatasetReference",
             "parameters": {
-              "containerName": "@pipeline().parameters.targetContainer",
-              "folderPath": "@pipeline().parameters.sourceFolderPath",
-              "fileName": "@pipeline().parameters.sourceFileName"
+              "containerName": {
+                "value": "@pipeline().parameters.targetContainer",
+                "type": "Expression"
+              },
+              "folderPath": {
+                "value": "@pipeline().parameters.sourceFolderPath",
+                "type": "Expression"
+              },
+              "fileName": {
+                "value": "@pipeline().parameters.sourceFileName",
+                "type": "Expression"
+              }
             }
           }
         ],
@@ -70,18 +88,42 @@
             "referenceName": "ds_adls_sales_raw",
             "type": "DatasetReference",
             "parameters": {
-              "containerName": "@pipeline().parameters.targetContainer",
-              "processingDate": "@pipeline().parameters.processingDate",
-              "fileName": "@pipeline().parameters.sourceFileName"
+              "containerName": {
+                "value": "@pipeline().parameters.targetContainer",
+                "type": "Expression"
+              },
+              "processingDate": {
+                "value": "@pipeline().parameters.processingDate",
+                "type": "Expression"
+              },
+              "fileName": {
+                "value": "@pipeline().parameters.sourceFileName",
+                "type": "Expression"
+              }
             }
           }
         ],
         "typeProperties": {
           "source": {
-            "type": "DelimitedTextSource"
+            "type": "DelimitedTextSource",
+            "storeSettings": {
+              "type": "AzureBlobFSReadSettings",
+              "recursive": false
+            },
+            "formatSettings": {
+              "type": "DelimitedTextReadSettings"
+            }
           },
           "sink": {
-            "type": "DelimitedTextSink"
+            "type": "DelimitedTextSink",
+            "storeSettings": {
+              "type": "AzureBlobFSWriteSettings"
+            },
+            "formatSettings": {
+              "type": "DelimitedTextWriteSettings",
+              "quoteAllText": true,
+              "fileExtension": ".csv"
+            }
           }
         }
       },
@@ -104,9 +146,18 @@
             "referenceName": "ds_adls_sales_raw",
             "type": "DatasetReference",
             "parameters": {
-              "containerName": "@pipeline().parameters.targetContainer",
-              "processingDate": "@pipeline().parameters.processingDate",
-              "fileName": "@pipeline().parameters.sourceFileName"
+              "containerName": {
+                "value": "@pipeline().parameters.targetContainer",
+                "type": "Expression"
+              },
+              "processingDate": {
+                "value": "@pipeline().parameters.processingDate",
+                "type": "Expression"
+              },
+              "fileName": {
+                "value": "@pipeline().parameters.sourceFileName",
+                "type": "Expression"
+              }
             }
           }
         ],
@@ -119,21 +170,52 @@
         "typeProperties": {
           "source": {
             "type": "DelimitedTextSource",
+            "storeSettings": {
+              "type": "AzureBlobFSReadSettings",
+              "recursive": false
+            },
+            "formatSettings": {
+              "type": "DelimitedTextReadSettings"
+            },
             "additionalColumns": [
               {
                 "name": "processing_date",
-                "value": "@pipeline().parameters.processingDate"
+                "value": {
+                  "value": "@pipeline().parameters.processingDate",
+                  "type": "Expression"
+                }
               },
               {
                 "name": "source_path",
-                "value": "@{concat('raw/sales/processing_date=', pipeline().parameters.processingDate, '/', pipeline().parameters.sourceFileName)}"
+                "value": {
+                  "value": "@concat('raw/sales/processing_date=', pipeline().parameters.processingDate, '/', pipeline().parameters.sourceFileName)",
+                  "type": "Expression"
+                }
               }
             ]
           },
           "sink": {
             "type": "AzureSqlSink",
             "writeBehavior": "insert",
-            "sqlWriterUseTableLock": true
+            "sqlWriterUseTableLock": true,
+            "preCopyScript": {
+              "value": "@concat('DELETE FROM adf.stg_sales WHERE processing_date = ''', replace(pipeline().parameters.processingDate, '''', ''''''), ''';')",
+              "type": "Expression"
+            }
+          },
+          "translator": {
+            "type": "TabularTranslator",
+            "mappings": [
+              { "source": { "name": "sale_id" }, "sink": { "name": "sale_id" } },
+              { "source": { "name": "sale_date" }, "sink": { "name": "sale_date" } },
+              { "source": { "name": "region" }, "sink": { "name": "region" } },
+              { "source": { "name": "store_code" }, "sink": { "name": "store_code" } },
+              { "source": { "name": "product_sku" }, "sink": { "name": "product_sku" } },
+              { "source": { "name": "quantity" }, "sink": { "name": "quantity" } },
+              { "source": { "name": "unit_price" }, "sink": { "name": "unit_price" } },
+              { "source": { "name": "processing_date" }, "sink": { "name": "processing_date" } },
+              { "source": { "name": "source_path" }, "sink": { "name": "source_path" } }
+            ]
           }
         }
       },
@@ -154,8 +236,25 @@
           "storedProcedureName": "[adf].[usp_merge_sales_from_staging]",
           "storedProcedureParameters": {
             "processing_date": {
-              "value": "@pipeline().parameters.processingDate",
-              "type": "Date"
+              "value": {
+                "value": "@pipeline().parameters.processingDate",
+                "type": "Expression"
+              },
+              "type": "String"
+            },
+            "run_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "String"
+            },
+            "source_path": {
+              "value": {
+                "value": "@concat('raw/sales/processing_date=', pipeline().parameters.processingDate, '/', pipeline().parameters.sourceFileName)",
+                "type": "Expression"
+              },
+              "type": "String"
             }
           }
         }

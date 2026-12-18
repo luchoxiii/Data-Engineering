@@ -2,8 +2,9 @@
   "name": "ls_azure_sql",
   "type": "Microsoft.DataFactory/factories/linkedservices",
   "properties": {
-    "description": "Azure SQL Database Linked Service con TLS estricto y Managed Identity (sin passwords en claro)",
+    "description": "Azure SQL Database Linked Service v2 con TLS obligatorio y System-Assigned Managed Identity (sin passwords)",
     "type": "AzureSqlDatabase",
+    "version": "2.0",
     "parameters": {
       "sqlServerFqdn": {
         "type": "String",
@@ -15,8 +16,14 @@
       }
     },
     "typeProperties": {
-      "server": "@{linkedService().sqlServerFqdn}",
-      "database": "@{linkedService().databaseName}",
+      "server": {
+        "value": "@linkedService().sqlServerFqdn",
+        "type": "Expression"
+      },
+      "database": {
+        "value": "@linkedService().databaseName",
+        "type": "Expression"
+      },
       "encrypt": "mandatory",
       "trustServerCertificate": false,
       "authenticationType": "SystemAssignedManagedIdentity"

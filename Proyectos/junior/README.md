@@ -104,7 +104,7 @@ Antes de publicar esta rama se verificaron en los 5 proyectos:
   - `A04 / CWE-400 / CWE-674`: límites de tamaño de archivo/respuesta HTTP y protección contra bombas de anidación JSON (`RecursionError`).
   - `A05 / CWE-250`: contenedores rootless (`USER appuser`) y servicios Compose restringidos a `127.0.0.1` con `no-new-privileges:true`.
   - `A10 / CWE-918`: allowlist HTTPS anti-SSRF con bloqueo de IPs privadas, loopback, metadata cloud y redirecciones (`05`).
-- **Calidad de código y tests:** AST Python, JSON, YAML, TOML y PowerShell sin errores sintácticos; suite estricta `pytest -W error` aprobada en los 5 proyectos (**96 tests pasados, 0 fallidos, 0 advertencias**).
+- **Calidad de código y tests:** AST Python, JSON, YAML, TOML y PowerShell sin errores sintácticos; suite estricta `pytest -W error` aprobada en los 5 proyectos (**102 tests pasados, 0 fallidos, 0 advertencias**).
 
 ---
 

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "1.0.0"
 authors = [
     { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
 ]
-license = { text = "MIT" }
+license = "MIT"
 description = "Integración parametrizada con Azure Data Factory, ADLS Gen2 y Azure SQL"
 readme = "README.md"
 requires-python = ">=3.10"

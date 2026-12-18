@@ -23,7 +23,10 @@
           "targetContainer": "datalake",
           "sourceFolderPath": "landing/sales",
           "sourceFileName": "sales_daily.csv",
-          "processingDate": "@formatDateTime(trigger().scheduledTime, 'yyyy-MM-dd')"
+          "processingDate": {
+            "value": "@formatDateTime(trigger().scheduledTime, 'yyyy-MM-dd')",
+            "type": "Expression"
+          }
         }
       }
     ]

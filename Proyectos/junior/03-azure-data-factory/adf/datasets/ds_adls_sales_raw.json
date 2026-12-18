@@ -13,21 +13,33 @@
         "defaultValue": "datalake"
       },
       "processingDate": {
-        "type": "String"
+        "type": "String",
+        "defaultValue": "2025-02-28"
       },
       "fileName": {
-        "type": "String"
+        "type": "String",
+        "defaultValue": "sales_daily.csv"
       }
     },
     "type": "DelimitedText",
     "typeProperties": {
       "location": {
         "type": "AzureBlobFSLocation",
-        "fileSystem": "@dataset().containerName",
-        "folderPath": "@{concat('raw/sales/processing_date=', dataset().processingDate)}",
-        "fileName": "@dataset().fileName"
+        "fileSystem": {
+          "value": "@dataset().containerName",
+          "type": "Expression"
+        },
+        "folderPath": {
+          "value": "@concat('raw/sales/processing_date=', dataset().processingDate)",
+          "type": "Expression"
+        },
+        "fileName": {
+          "value": "@dataset().fileName",
+          "type": "Expression"
+        }
       },
       "columnDelimiter": ",",
+      "escapeChar": "\\",
       "encodingName": "UTF-8",
       "firstRowAsHeader": true,
       "quoteChar": "\""

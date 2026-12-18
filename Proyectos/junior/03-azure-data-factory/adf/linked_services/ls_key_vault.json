@@ -11,7 +11,10 @@
       }
     },
     "typeProperties": {
-      "baseUrl": "@{concat('https://', linkedService().keyVaultName, '.vault.azure.net/')}"
+      "baseUrl": {
+        "value": "@concat('https://', linkedService().keyVaultName, '.vault.azure.net/')",
+        "type": "Expression"
+      }
     }
   }
 }
