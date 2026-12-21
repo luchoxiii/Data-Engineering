@@ -22,6 +22,31 @@ flowchart LR
     E -.->|"ENABLE_BIGQUERY=true"| H[("BigQuery: unified_api_metrics")]
 ```
 
+## Project Structure
+
+```text
+05-multi-api-ingestion/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── sql/                     # 01_schema_postgres.sql
+├── src/multi_api_ingestion/
+│   ├── config.py · logger.py · models.py · http_client.py
+│   ├── connectors/          # weather_api.py, fx_rates_api.py, catalog_api.py
+│   └── storage.py · pipeline.py
+└── tests/                   # HTTP resilience, Bulkhead fault isolation, SSRF A10 & storage tests
+```
+
+## Canonical Contract (`UnifiedRecord`) & Architectural Decisions (ADR)
+
+Every heterogeneous connector normalizes JSON payloads into one canonical contract (`source_api`, `entity_key`, `metric_name`, `metric_value`, `unit`, `observed_at_utc`, `ingested_at_utc`, `payload_json`), decoupling storage and analytics from upstream schema changes.
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Adapter Pattern + Canonical `UnifiedRecord`** | Separate bespoke table per API | Adding a new REST source only requires a new connector module with zero changes to `storage.py`, `pipeline.py`, or SQL/BigQuery schemas. |
+| **Per-Source Fault Isolation (*Bulkhead*)** | Failing the entire batch on 1 outage | Logs upstream errors in `api_hub.ingestion_runs` while healthy sources complete cleanly (`--strict` enforces non-zero exit when desired). |
+| **Centralized Resilient HTTP Gateway + Fail-Closed SSRF** | Ad-hoc `requests.get()` per connector | Enforces HTTPS-only, private/IMDS IP blocking (`169.254.169.254`, `metadata.google.internal`), `Retry-After`, and byte/page limits in one audited place. |
+| **Idempotent Multi-Sink Persistence** | Blind appends without natural keys | Natural key `(source_api, entity_key, metric_name, observed_at_utc)` prevents duplicates in SQLite/PostgreSQL and tracks per-source run status. |
+
 ## Integrated APIs, Limits & Terms
 
 | Source (`source_api`) | Endpoint | Auth | Pagination / Limits |

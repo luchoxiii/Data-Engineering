@@ -22,6 +22,31 @@ flowchart LR
     E -.->|"ENABLE_BIGQUERY=true"| H[("BigQuery: unified_api_metrics")]
 ```
 
+## Estructura del proyecto
+
+```text
+05-multi-api-ingestion/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── sql/                     # 01_schema_postgres.sql
+├── src/multi_api_ingestion/
+│   ├── config.py · logger.py · models.py · http_client.py
+│   ├── connectors/          # weather_api.py, fx_rates_api.py, catalog_api.py
+│   └── storage.py · pipeline.py
+└── tests/                   # Resiliencia HTTP, aislamiento Bulkhead, SSRF A10 y almacenamiento
+```
+
+## Contrato canónico (`UnifiedRecord`) y Decisiones arquitectónicas (ADR)
+
+Todos los conectores heterogéneos mapean sus payloads JSON a un esquema común (`source_api`, `entity_key`, `metric_name`, `metric_value`, `unit`, `observed_at_utc`, `ingested_at_utc`, `payload_json`), desacoplando almacenamiento y analítica de los cambios de cada proveedor.
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **Patrón Adapter + Contrato Canónico (`UnifiedRecord`)** | Tabla distinta por cada API | Permite sumar nuevas APIs creando un único conector sin alterar `storage.py`, `pipeline.py` ni el esquema SQL/BigQuery. |
+| **Aislamiento de fallos (*Bulkhead*) por fuente** | Abortar todo el job si cae 1 API | La caída o *rate limit* de un proveedor externo se audita en `api_hub.ingestion_runs` sin bloquear las fuentes sanas (salvo con `--strict`). |
+| **Gateway HTTP resiliente con Allowlist SSRF *fail-closed*** | Llamadas `requests.get()` directas por conector | Centraliza HTTPS obligatorio, bloqueo de IPs privadas/IMDS (`169.254.169.254`, `metadata.google.internal`), `Retry-After` y tope de bytes/páginas. |
+| **Persistencia idempotente multi-destino** | Inserción ciega sin clave natural | Clave natural `(source_api, entity_key, metric_name, observed_at_utc)` evita duplicados en SQLite/PostgreSQL y audita cada corrida. |
+
 ## APIs integradas, límites y condiciones de uso
 
 | Fuente (`source_api`) | Endpoint | Autenticación | Paginación / Límites |
