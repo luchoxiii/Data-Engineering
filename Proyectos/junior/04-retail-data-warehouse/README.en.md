@@ -67,6 +67,38 @@ erDiagram
     }
 ```
 
+## Watermark-Driven Incremental Ingestion Flow
+
+```mermaid
+flowchart LR
+    A["Operational CSVs\n(products · customers · stores · sales)"] --> B["Validation + SHA-256 PII\n(transform.py)"]
+    B -->|Invalid| Q["CWE-1236 Quarantine"]
+    B -->|Valid| C["Dimension UPSERTs\ndim_date · dim_product · dim_customer · dim_store"]
+    C --> D["Watermark Filter\nsource_updated_at > dw.etl_watermarks"]
+    D --> E["Surrogate Key Resolution (*_sk)\n+ fact_sales UPSERT"]
+    E --> F["Watermark Advance\n+ BI View dw.vw_sales_bi"]
+```
+
+## Project Structure
+
+```text
+04-retail-data-warehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── sql/                     # 01_star_schema_postgres.sql, 02_bi_views_and_queries.sql
+├── src/retail_dw/           # config, logger, transform, warehouse, pipeline
+└── tests/                   # Star schema, watermark incremental loads, SHA-256 PII & OWASP tests
+```
+
+## Architectural Decisions (ADR & Trade-Offs)
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Kimball Star Schema with Surrogate Keys (`*_sk`)** | Normalized 3NF OLTP schema for BI | Keeps BI queries to single-hop joins (`fact_sales` → `dim_*`), insulates warehouse keys from source IDs, and speeds up Power BI/DAX. |
+| **Incremental Watermark (`dw.etl_watermarks`)** | Full-table `TRUNCATE + LOAD` | Processes only rows with newer `source_updated_at`, reducing load windows and cloud I/O costs. |
+| **`SHA-256` Pseudonymization (`dim_customer.email_hash`)** | Plaintext customer emails in DW | Preserves GDPR privacy while still enabling distinct customer & cohort analytics for BI consumers. |
+| **Dual Backend (`SQLite` / `PostgreSQL 16`)** | Cloud-only PostgreSQL | Supports instant local tests with foreign keys enabled and zero-friction production promotion. |
+
 ## OWASP Security Controls
 
 - **A02 (Secrets, TLS & PII):** zero hardcoded passwords, `field(repr=False)`, `make_conninfo` with `sslmode`, and deterministic `SHA-256` hashing of customer emails into `dim_customer.email_hash`.

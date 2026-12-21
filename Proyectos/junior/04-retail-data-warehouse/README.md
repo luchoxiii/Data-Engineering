@@ -67,6 +67,38 @@ erDiagram
     }
 ```
 
+## Flujo de ingesta incremental por Watermark
+
+```mermaid
+flowchart LR
+    A["CSV Operacionales\n(products · customers · stores · sales)"] --> B["Validación + SHA-256 PII\n(transform.py)"]
+    B -->|Inválidos| Q["Cuarentena CWE-1236"]
+    B -->|Válidos| C["UPSERT Dimensiones\ndim_date · dim_product · dim_customer · dim_store"]
+    C --> D["Filtro Watermark\nsource_updated_at > dw.etl_watermarks"]
+    D --> E["Resolución Surrogate Keys (*_sk)\n+ UPSERT fact_sales"]
+    E --> F["Actualización Watermark\n+ Vista BI dw.vw_sales_bi"]
+```
+
+## Estructura del proyecto
+
+```text
+04-retail-data-warehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── sql/                     # 01_star_schema_postgres.sql, 02_bi_views_and_queries.sql
+├── src/retail_dw/           # config, logger, transform, warehouse, pipeline
+└── tests/                   # Esquema estrella, watermark incremental, PII SHA-256 y OWASP
+```
+
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **Kimball Star Schema con Surrogate Keys (`*_sk`)** | Modelo 3NF normalizado para BI | Reduce joins a 1 salto (`fact_sales` → `dim_*`), desacopla claves analíticas de IDs operacionales y acelera DAX/Power BI. |
+| **Watermark incremental (`dw.etl_watermarks`)** | Recarga completa (`TRUNCATE + LOAD`) | Procesa únicamente registros con `source_updated_at` nuevo o modificado, escalando mejor en costos y ventana de carga. |
+| **Pseudonimización `SHA-256` en `dim_customer.email_hash`** | Guardar correos en texto claro en el DW | Cumple privacidad/GDPR permitiendo conteos de clientes únicos y cohortes sin exponer PII a usuarios BI. |
+| **Dual Backend (`SQLite` / `PostgreSQL 16`)** | Solo PostgreSQL en la nube | Permite pruebas determinísticas inmediatas con llaves foráneas activas y despliegue productivo sin cambiar el modelo. |
+
 ## Controles de seguridad OWASP incluidos
 
 - **A02 (Cryptographic Failures & PII):** sin contraseñas hardcodeadas (`POSTGRES_PASSWORD` requerido por entorno), `field(repr=False)` en `PostgresConfig`, `make_conninfo` con `sslmode`, y seudonimización `SHA-256` de correos en `dim_customer.email_hash`.
