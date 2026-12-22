@@ -1,5 +1,11 @@
+# Dependencias core ELT local (Pandas + PyArrow + PyYAML) y tests
 pandas>=2.2.0,<3.0.0
 pyarrow>=16.0.0,<20.0.0
 PyYAML>=6.0.1,<7.0.0
 python-dotenv>=1.0.1,<2.0.0
 pytest>=8.3.0,<10.0.0
+
+# Extras opcionales GCP BigQuery + dbt (ver también requirements-gcp.txt o `pip install -e ".[bigquery]"`)
+# dbt-bigquery>=1.8.0,<2.0.0
+# google-cloud-bigquery>=3.25.0,<4.0.0
+# google-cloud-storage>=2.18.0,<3.0.0

@@ -23,6 +23,29 @@ flowchart LR
     F --> G["Looker Studio\n(dashboards/looker_studio_spec.md)"]
 ```
 
+## Project Structure
+
+```text
+07-bigquery-warehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · pyproject.toml · requirements*.txt
+├── dashboards/              # looker_studio_spec.md
+├── dbt/                     # dbt_project.yml, profiles.yml, models/{staging,intermediate,marts}, tests/
+├── scripts/                 # setup_bigquery.{ps1,sh}, cleanup_bigquery.{ps1,sh}
+├── sql/                     # 01_bigquery_tables.sql, 02_looker_studio_queries.sql
+├── src/bq_warehouse/        # config, logger, sanitize, bigquery_loader, local_engine, dbt_validator, pipeline
+└── tests/                   # dbt DAG/SQL validator, incremental MERGE, governance & OWASP tests
+```
+
+## Architectural Decisions (ADR & Trade-Offs)
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **BigQuery ELT + Declarative dbt** | In-memory Python/Pandas transformations | Pushes compute into BigQuery's serverless columnar engine with versioned lineage, auto-generated docs, and declarative `dbt test` gates. |
+| **Partitioned & Clustered Incremental `MERGE` Facts** | Daily full-table rebuild of `fct_orders` | Cuts scanned bytes via `DATE` partition pruning (`order_date`) and clustering (`country, category, channel`). |
+| **`maximum_bytes_billed` FinOps Guardrail + OAuth/ADC** | Uncapped queries & local SA JSON keys | Prevents accidental BigQuery bill spikes and eliminates static service-account key files in `dbt/profiles.yml`. |
+| **Static `dbt_validator.py` + Local Mirror Engine** | Testing exclusively against live BigQuery | Catches `SELECT *`, secret leaks, and DAG regressions in CI at \$0 cloud cost. |
+
 ## Automatic Cleaning & BigQuery SQL Optimizations
 
 - **Automatic Cleaning (`staging/`):** whitespace `TRIM`, `SAFE_CAST` / `SAFE.PARSE_DATE` / `SAFE.PARSE_TIMESTAMP` / `COALESCE`, deterministic `QUALIFY ROW_NUMBER()` deduplication, domain validation (`quantity > 0`, `unit_price > 0`, `0 <= discount_pct <= 100`), and `SHA-256` email pseudonymization.

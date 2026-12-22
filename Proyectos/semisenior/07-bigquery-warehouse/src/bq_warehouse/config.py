@@ -9,7 +9,17 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _detect_project_root() -> Path:
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "pyproject.toml").exists():
+        return candidate
+    cwd = Path.cwd().resolve()
+    if (cwd / "pyproject.toml").exists():
+        return cwd
+    return candidate
+
+
+PROJECT_ROOT = _detect_project_root()
 GCP_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 GCS_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
 BQ_DATASET_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{1,62}$")

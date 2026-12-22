@@ -2,6 +2,10 @@ Metadata-Version: 2.4
 Name: bigquery-warehouse
 Version: 0.1.0
 Summary: Data Warehouse avanzado en BigQuery con dbt (staging, intermediate, marts incrementales), Looker Studio, validación DAG/OWASP y motor analítico local.
+Author-email: "Lucho (@luchoxiii)" <146376201+luchoxiii@users.noreply.github.com>
+License-Expression: MIT
+Project-URL: Homepage, https://github.com/luchoxiii/Data-Engineering
+Project-URL: Repository, https://github.com/luchoxiii/Data-Engineering
 Requires-Python: >=3.10
 Description-Content-Type: text/markdown
 Requires-Dist: pandas<3.0.0,>=2.2.0
@@ -39,6 +43,29 @@ flowchart LR
     E --> F["dbt BI Marts\nmart_daily_kpis · mart_customer_ltv"]
     F --> G["Looker Studio\n(dashboards/looker_studio_spec.md)"]
 ```
+
+## Estructura del proyecto
+
+```text
+07-bigquery-warehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · pyproject.toml · requirements*.txt
+├── dashboards/              # looker_studio_spec.md
+├── dbt/                     # dbt_project.yml, profiles.yml, models/{staging,intermediate,marts}, tests/
+├── scripts/                 # setup_bigquery.{ps1,sh}, cleanup_bigquery.{ps1,sh}
+├── sql/                     # 01_bigquery_tables.sql, 02_looker_studio_queries.sql
+├── src/bq_warehouse/        # config, logger, sanitize, bigquery_loader, local_engine, dbt_validator, pipeline
+└── tests/                   # Validador DAG/SQL dbt, MERGE incremental, gobernanza y OWASP
+```
+
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **ELT en BigQuery + dbt declarativo** | Transformaciones en memoria con Pandas | Aprovecha el motor columnar serverless de BigQuery con linaje versionado, documentación automática (`dbt docs`) y pruebas declarativas (`dbt test`). |
+| **Hechos incrementales (`MERGE`) particionados + clusterizados** | Reconstruir `fct_orders` completo cada día | Reduce drásticamente bytes escaneados mediante *partition pruning* (`order_date`) y *clustering* (`country, category, channel`). |
+| **Guardrail `maximum_bytes_billed` + OAuth/ADC** | Consultas sin tope de costo ni JSON keys locales | Previene sorpresas de facturación FinOps en GCP y elimina credenciales estáticas en `dbt/profiles.yml`. |
+| **Validador estático `dbt_validator.py` + motor local** | Validar solo en producción contra BigQuery | Detecta `SELECT *`, fugas de secretos y rupturas de DAG antes de tocar GCP. |
 
 ## Resumen de Limpieza Automática y Optimizaciones SQL (BigQuery + dbt)
 
@@ -96,16 +123,32 @@ bq-warehouse --batch-file data/source/orders_batch_2.csv --show-kpis --json-summ
 
 3. **Subir los archivos fuente a Cloud Storage y cargar el dataset `raw_retail` en BigQuery:**
 
+   Opción A — usando el cargador Python integrado (`EXECUTION_MODE=bigquery` respeta `BQ_LOCATION`, crea el dataset gobernado y carga las 3 tablas `STRING`):
+
    ```powershell
+   $env:EXECUTION_MODE = "bigquery"
+   $env:GCP_PROJECT_ID = "tu-proyecto-gcp"
+   $env:GCS_BUCKET_NAME = "tu-bucket-bq-warehouse"
+   $env:BQ_LOCATION = "US"   # o EU, southamerica-east1, northamerica-northeast1
+   bq-warehouse --json-summary
+   ```
+
+   Opción B — manualmente con `gcloud storage` y `bq load` (pasando siempre `--location=$env:BQ_LOCATION`):
+
+   ```powershell
+   $env:BQ_LOCATION = "US"
    gcloud storage cp data/source/customers.csv "gs://tu-bucket-bq-warehouse/raw/customers/"
    gcloud storage cp data/source/products.csv "gs://tu-bucket-bq-warehouse/raw/products/"
    gcloud storage cp data/source/orders_batch_*.csv "gs://tu-bucket-bq-warehouse/raw/orders/"
 
-   bq load --source_format=CSV --skip_leading_rows=1 --autodetect --replace `
+   bq load --location=$env:BQ_LOCATION --source_format=CSV --skip_leading_rows=1 --replace `
+     --schema="customer_id:STRING,full_name:STRING,email:STRING,country:STRING,segment:STRING,signup_date:STRING" `
      "tu-proyecto-gcp:raw_retail.raw_customers" "gs://tu-bucket-bq-warehouse/raw/customers/customers.csv"
-   bq load --source_format=CSV --skip_leading_rows=1 --autodetect --replace `
+   bq load --location=$env:BQ_LOCATION --source_format=CSV --skip_leading_rows=1 --replace `
+     --schema="product_id:STRING,product_name:STRING,category:STRING,brand:STRING,unit_cost:STRING,list_price:STRING" `
      "tu-proyecto-gcp:raw_retail.raw_products" "gs://tu-bucket-bq-warehouse/raw/products/products.csv"
-   bq load --source_format=CSV --skip_leading_rows=1 --autodetect --replace `
+   bq load --location=$env:BQ_LOCATION --source_format=CSV --skip_leading_rows=1 --replace `
+     --schema="order_id:STRING,order_date:STRING,customer_id:STRING,product_id:STRING,channel:STRING,status:STRING,quantity:STRING,unit_price:STRING,discount_pct:STRING,updated_at:STRING" `
      "tu-proyecto-gcp:raw_retail.raw_orders" "gs://tu-bucket-bq-warehouse/raw/orders/orders_batch_*.csv"
    ```
 
@@ -113,9 +156,11 @@ bq-warehouse --batch-file data/source/orders_batch_2.csv --show-kpis --json-summ
 
    ```powershell
    $env:GCP_PROJECT_ID = "tu-proyecto-gcp"
+   $env:BQ_LOCATION = "US"
    $env:DBT_PROFILES_DIR = "$PWD\dbt"
 
    dbt debug --project-dir dbt --profiles-dir dbt
+   dbt source freshness --project-dir dbt --profiles-dir dbt --target dev
    dbt compile --project-dir dbt --profiles-dir dbt --target dev
    dbt run --project-dir dbt --profiles-dir dbt --target dev
    dbt test --project-dir dbt --profiles-dir dbt --target dev
@@ -154,3 +199,11 @@ pytest -v
 - **BigQuery:** la capa gratuita cubre **10 GB de almacenamiento/mes** y **1 TB de consultas/mes**, por lo que este portafolio opera a **\$0 USD/mes** con el guardrail `maximum_bytes_billed` en `dbt/profiles.yml`.
 - **Cloud Storage:** ~\$0.020/GB-mes (dentro del nivel Always Free para datasets pequeños).
 - **Looker Studio:** gratuito para dashboards estándar conectados a BigQuery.
+
+---
+
+## Autoría, Supervisión y Licencia
+
+- **Autor y supervisor:** **Lucho** ([@luchoxiii](https://github.com/luchoxiii))
+- **Repositorio oficial:** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
+- **Licencia:** Proyecto publicado bajo la supervisión y licencia del repositorio **luchoxiii/Data-Engineering** (**MIT License** — `Copyright (c) 2026 Lucho (@luchoxiii)`). Cualquier uso, redistribución o modificación debe conservar esta atribución y los términos de licencia del repositorio oficial.

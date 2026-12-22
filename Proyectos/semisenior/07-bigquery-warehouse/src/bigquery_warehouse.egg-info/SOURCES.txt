@@ -7,6 +7,7 @@ src/bigquery_warehouse.egg-info/entry_points.txt
 src/bigquery_warehouse.egg-info/requires.txt
 src/bigquery_warehouse.egg-info/top_level.txt
 src/bq_warehouse/__init__.py
+src/bq_warehouse/bigquery_loader.py
 src/bq_warehouse/config.py
 src/bq_warehouse/dbt_validator.py
 src/bq_warehouse/local_engine.py

@@ -23,6 +23,29 @@ flowchart LR
     F --> G["Looker Studio\n(dashboards/looker_studio_spec.md)"]
 ```
 
+## Estructura del proyecto
+
+```text
+07-bigquery-warehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · pyproject.toml · requirements*.txt
+├── dashboards/              # looker_studio_spec.md
+├── dbt/                     # dbt_project.yml, profiles.yml, models/{staging,intermediate,marts}, tests/
+├── scripts/                 # setup_bigquery.{ps1,sh}, cleanup_bigquery.{ps1,sh}
+├── sql/                     # 01_bigquery_tables.sql, 02_looker_studio_queries.sql
+├── src/bq_warehouse/        # config, logger, sanitize, bigquery_loader, local_engine, dbt_validator, pipeline
+└── tests/                   # Validador DAG/SQL dbt, MERGE incremental, gobernanza y OWASP
+```
+
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **ELT en BigQuery + dbt declarativo** | Transformaciones en memoria con Pandas | Aprovecha el motor columnar serverless de BigQuery con linaje versionado, documentación automática (`dbt docs`) y pruebas declarativas (`dbt test`). |
+| **Hechos incrementales (`MERGE`) particionados + clusterizados** | Reconstruir `fct_orders` completo cada día | Reduce drásticamente bytes escaneados mediante *partition pruning* (`order_date`) y *clustering* (`country, category, channel`). |
+| **Guardrail `maximum_bytes_billed` + OAuth/ADC** | Consultas sin tope de costo ni JSON keys locales | Previene sorpresas de facturación FinOps en GCP y elimina credenciales estáticas en `dbt/profiles.yml`. |
+| **Validador estático `dbt_validator.py` + motor local** | Validar solo en producción contra BigQuery | Detecta `SELECT *`, fugas de secretos y rupturas de DAG antes de tocar GCP. |
+
 ## Resumen de Limpieza Automática y Optimizaciones SQL (BigQuery + dbt)
 
 - **Limpieza automática (`staging/`):** recorte de espacios (`TRIM`), conversión segura (`SAFE_CAST`, `SAFE.PARSE_DATE`, `SAFE.PARSE_TIMESTAMP`, `COALESCE`), deduplicación determinística con `QUALIFY ROW_NUMBER()`, filtrado de valores inválidos (`quantity > 0`, `unit_price > 0`, `0 <= discount_pct <= 100`) y pseudonimización de PII (`TO_HEX(SHA256(email))`).
