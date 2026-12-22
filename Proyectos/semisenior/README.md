@@ -4,7 +4,7 @@
 
 Colección de **5 proyectos intermedios/avanzados (Nivel Semi-Senior)** de Ingeniería de Datos diseñados con arquitectura de producción multi-cloud (**Databricks, AWS, Azure y GCP**): **Lakehouse Medallion con Delta Lake y Unity Catalog**, **Modern Data Stack en BigQuery + dbt + Looker Studio**, **Procesamiento Distribuido con Apache Spark / PySpark**, **Streaming Event-Driven con Kafka + GCP Pub/Sub + Dataflow (Apache Beam)** y **Orquestación DataOps con Apache Airflow + dbt + CI/CD**.
 
-Todos los proyectos cuentan con **gobernanza de datos verificada** (enmascaramiento PII, RBAC mínimo privilegio, retención/GDPR, etiquetado FinOps, cuarentena/DLQ trazable), controles de seguridad **OWASP Top 10 / CWE**, pruebas automatizadas estrictas (`pytest -W error`: **112 tests aprobados, 0 fallidos, 0 advertencias**) y **reproducibilidad total en Docker y Podman** mediante `Containerfile` OCI rootless (`USER appuser`, UID `10001`).
+Todos los proyectos cuentan con **gobernanza de datos verificada** (enmascaramiento PII, RBAC mínimo privilegio, retención/GDPR, etiquetado FinOps, cuarentena/DLQ trazable), controles de seguridad **OWASP Top 10 / CWE**, pruebas automatizadas estrictas (`pytest -W error`: **120 tests aprobados, 0 fallidos, 0 advertencias**) y **reproducibilidad total en Docker y Podman** mediante `Containerfile` OCI rootless (`USER appuser`, UID `10001`).
 
 ---
 
@@ -38,12 +38,12 @@ flowchart TB
 ## Detalle técnico por proyecto
 
 ### 06. Lakehouse Medallion con Databricks y Delta Lake ([ES](06-databricks-lakehouse/README.md) | [EN](06-databricks-lakehouse/README.en.md))
-- **Objetivo:** Implementar una arquitectura Lakehouse de tres capas (`bronze.orders_raw`, `silver.orders`, `silver.orders_quarantine`, `gold.sales_daily_kpi`, `gold.sales_by_category_region`) con transacciones ACID, Time Travel, Z-ORDER, Unity Catalog y Databricks Asset Bundles (`databricks.yml`).
+- **Objetivo:** Implementar una arquitectura Lakehouse de tres capas (`bronze.orders_raw`, `silver.orders`, `silver.orders_quarantine`, `gold.daily_sales_summary`, `gold.category_performance`) con transacciones ACID, Time Travel, Z-ORDER, Unity Catalog y Databricks Asset Bundles (`databricks.yml`).
 - **Capacidades cloud y gobernanza destacadas:**
-  - Notebooks compatibles con **Unity Catalog Shared/Single-User Access Mode (DBR 15.4 LTS+ / Serverless)** usando `F.col("_metadata.file_path")` (sin `input_file_name()`), **Auto Loader (`cloudFiles`)** opcional e ingesta idempotente por archivo.
-  - Casteos seguros en **ANSI Mode** (`try_cast` / `try_to_date`), cuarentena idempotente vía `MERGE` con `rejection_reason` y enmascaramiento de email.
-  - Unity Catalog con `mask_raw_email` + `mask_email_hash` aplicadas explícitamente mediante `ALTER TABLE ... SET MASK`, etiquetas `SET TAGS`, `delta.enableChangeDataFeed = true` y RBAC estricto (`privacy_officer`, `data_engineers`, `data_analysts`, `bi_service_principal`).
-  - `databricks.yml` con `job_clusters` (`data_security_mode: SINGLE_USER`), variables multi-cloud (`abfss://`, `s3a://`, `gs://`) y permisos por grupo.
+  - Notebooks compatibles con **Unity Catalog Shared (`USER_ISOLATION`), Single-User y Serverless (DBR 15.4 LTS+)** usando `F.col("_metadata.file_path")` (sin `input_file_name()`), SQL nativo `MERGE INTO`/`OPTIMIZE`, normalización `s3a://` → `s3://` para AWS UC, Volumes portátiles (`/Volumes/...`) y **Auto Loader (`cloudFiles`)** opcional.
+  - Casteos seguros en **ANSI Mode** (`try_cast` / `try_to_date`), guardia contra hasheo de emails ya enmascarados (`***@...`), cuarentena idempotente vía SQL `MERGE INTO` con `rejection_reason` y enmascaramiento de email.
+  - Unity Catalog con `CREATE TABLE/VOLUME IF NOT EXISTS` antes de `SET MASK` (`mask_raw_email` + `mask_email_hash`), etiquetas `SET TAGS`, `delta.enableChangeDataFeed = true` y RBAC estricto (`etl_service_principals`, `privacy_officer`, `data_engineers`, `data_analysts`, `bi_service_principal`).
+  - `databricks.yml` con `job_clusters` (`data_security_mode: USER_ISOLATION`) y targets dedicados por nube (`dev-azure`, `dev-aws`, `dev-gcp`, `prod-azure`, `prod-aws`, `prod-gcp`) sin hosts hardcodeados.
 - **CLI principal:** `lakehouse-etl` (`--validate-governance`, `--optimize`, `--json-summary`).
 
 ### 07. Data Warehouse Avanzado en BigQuery + dbt ([ES](07-bigquery-warehouse/README.md) | [EN](07-bigquery-warehouse/README.en.md))
@@ -86,7 +86,7 @@ flowchart TB
 
 | Proyecto | AWS | Databricks | Azure | GCP | Ejecución local sin costo |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **06-databricks-lakehouse** | Databricks AWS (`s3a://`) | Unity Catalog + DAB + DBR 15.4+ | Azure Databricks (`abfss://`) | Databricks GCP (`gs://`) | `delta-rs` + PyArrow |
+| **06-databricks-lakehouse** | Databricks AWS (`s3://` / Volumes) | Unity Catalog (`USER_ISOLATION`) + DAB + DBR 15.4+ | Azure Databricks (`abfss://` / Volumes) | Databricks GCP (`gs://` / Volumes) | `delta-rs` + PyArrow |
 | **07-bigquery-warehouse** | — | — | — | GCS + BigQuery + dbt + Looker Studio | SQLite WAL + Parquet |
 | **08-spark-processing** | EMR (`spark-submit` + S3 SSE) | Jobs API + UC `SINGLE_USER` | ADLS Gen2 (`abfss://`) + Databricks | Dataproc (`gs://`) | Motor distribuido local / `Containerfile.spark` |
 | **09-kafka-gcp-streaming** | — | — | — | Pub/Sub (+ DLQ IAM) + Dataflow + BigQuery | Broker en memoria / Kafka 3.8 KRaft |
@@ -154,11 +154,11 @@ Todos los proyectos Semi-Senior incorporan controles estáticos y en tiempo de e
 | Proyecto | Tests (`pytest -W error`) | Validación estática / Gobernanza | SAST & Compliance |
 | :--- | :---: | :--- | :---: |
 | **06-databricks-lakehouse** | **16 passed** | `lakehouse-etl --validate-governance` OK (7 controles) | 0 hallazgos |
-| **07-bigquery-warehouse** | **18 passed** | `bq-warehouse --validate-dbt` OK (DAG + gobernanza + SQL) | 0 hallazgos |
-| **08-spark-processing** | **15 passed** | `spark-benchmark --validate-spark` OK (EMR + Databricks + ANSI) | 0 hallazgos |
-| **09-kafka-gcp-streaming** | **16 passed** | `stream-pipeline --validate-streaming` OK (Beam + Pub/Sub + BQ) | 0 hallazgos |
-| **10-dataops-orchestration** | **47 passed** | `dataops-orchestrator --validate-dataops` OK (12 controles) | 0 hallazgos |
-| **Total Semi-Senior (`06`–`10`)** | **112 passed, 0 failed** | **6/6 scripts `.ps1` válidos por AST PowerShell** | **0 hallazgos** |
+| **07-bigquery-warehouse** | **19 passed** | `bq-warehouse --validate-dbt` OK (DAG + gobernanza + SQL) | 0 hallazgos |
+| **08-spark-processing** | **16 passed** | `spark-benchmark --validate-spark` OK (EMR + Databricks + ANSI + Parquet) | 0 hallazgos |
+| **09-kafka-gcp-streaming** | **19 passed** | `stream-pipeline --validate-streaming` OK (Kafka + Pub/Sub + Beam + BQ + Rust) | 0 hallazgos |
+| **10-dataops-orchestration** | **50 passed** | `dataops-orchestrator --validate-dataops` OK (12 controles) | 0 hallazgos |
+| **Total Semi-Senior (`06`–`10`)** | **120 passed, 0 failed** | **6/6 scripts `.ps1` válidos por AST PowerShell** | **0 hallazgos** |
 
 ---
 

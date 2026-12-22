@@ -15,9 +15,9 @@ COPY notebooks ./notebooks
 COPY src ./src
 COPY data/landing ./data/landing
 
-RUN pip install --no-cache-dir --upgrade pip \
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=77.0.0" wheel \
     && pip install --no-cache-dir -r requirements.txt \
-    && pip install --no-cache-dir --no-deps . \
+    && pip install --no-cache-dir --no-deps --no-build-isolation . \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser \
     && mkdir -p /app/data/delta_lakehouse /app/data/quarantine \
     && chown -R appuser:appuser /app

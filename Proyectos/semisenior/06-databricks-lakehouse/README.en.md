@@ -24,6 +24,27 @@ flowchart LR
     D -.-> U
 ```
 
+## Project Structure
+
+```text
+06-databricks-lakehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · databricks.yml · pyproject.toml
+├── notebooks/               # 01_bronze_ingestion.py, 02_silver_cleaning.py, 03_gold_marts.py
+├── sql/                     # 01_unity_catalog_governance.sql, 02_gold_analytics_queries.sql
+├── src/lakehouse/           # config, logger, security, bronze, silver, gold, optimize, pipeline
+└── tests/                   # Delta ACID MERGE, Time Travel, Z-Order, UC governance & OWASP tests
+```
+
+## Architectural Decisions (ADR & Trade-Offs)
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Delta Lake Medallion (`Bronze → Silver → Gold`)** | Plain Parquet lake without transaction log | Delivers atomic commits (`_delta_log`), idempotent `MERGE`, controlled schema evolution, and auditable **Time Travel** (`VERSION AS OF`). |
+| **Unity Catalog `USER_ISOLATION` + Portable Volumes** | Cloud-locked `abfss://`/`s3a://` paths | One `databricks.yml` deploys cleanly across **Azure, AWS, and GCP Databricks** with zero static keys and role-based Dynamic PII Masking. |
+| **Compaction + `OPTIMIZE Z-ORDER`** | Uncompacted small Parquet files | Coalesces small files and co-locates filter columns to maximize data skipping and minimize metadata I/O. |
+| **Real Local `deltalake` (Rust/Arrow) Engine** | Mandatory paid Databricks cluster for dev/CI | Executes genuine `_delta_log` ACID merges and optimizes locally with zero JVM or cloud spend. |
+
 ## Unity Catalog Governance (`sql/01_unity_catalog_governance.sql`)
 
 | Role / Principal | `bronze` | `silver` | `gold` | PII Masking |

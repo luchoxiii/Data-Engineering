@@ -24,6 +24,27 @@ flowchart LR
     D -.-> U
 ```
 
+## Estructura del proyecto
+
+```text
+06-databricks-lakehouse/
+├── README.md / README.en.md
+├── .env.example · Containerfile · databricks.yml · pyproject.toml
+├── notebooks/               # 01_bronze_ingestion.py, 02_silver_cleaning.py, 03_gold_marts.py
+├── sql/                     # 01_unity_catalog_governance.sql, 02_gold_analytics_queries.sql
+├── src/lakehouse/           # config, logger, security, bronze, silver, gold, optimize, pipeline
+└── tests/                   # Delta ACID MERGE, Time Travel, Z-Order, gobernanza UC y OWASP
+```
+
+## Decisiones arquitectónicas (ADR y Trade-offs)
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **Medallion Delta Lake (`Bronze → Silver → Gold`)** | Data Lake Parquet plano sin log transaccional | Garantiza escrituras atómicas (`_delta_log`), `MERGE` idempotente, evolución controlada de esquema y **Time Travel** auditable (`VERSION AS OF`). |
+| **Unity Catalog `USER_ISOLATION` + Volumes portátiles** | Rutas cloud acopladas (`abfss://` / `s3a://` fijas) | Un mismo bundle `databricks.yml` corre en **Azure, AWS y GCP Databricks** sin credenciales estáticas y con Dynamic PII Masking por rol. |
+| **Compaction + `OPTIMIZE Z-ORDER`** | Dejar miles de archivos pequeños (*small files*) | Consolida archivos Parquet y agrupa columnas de filtro frecuentes, acelerando lecturas analíticas y reduciendo llamadas de metadatos. |
+| **Motor local `deltalake` (Rust/Arrow)** | Requerir cluster Databricks pago para desarrollar | Ejecuta transacciones Delta reales localmente sin JVM ni costos cloud, con paridad contra los notebooks PySpark. |
+
 ## Gobierno con Unity Catalog (`sql/01_unity_catalog_governance.sql`)
 
 | Rol / Principal | `bronze` | `silver` | `gold` | Enmascaramiento PII |

@@ -180,7 +180,7 @@ def process_silver_merge(
         ).round(2)
         valid_df["_processed_at"] = datetime.now(timezone.utc).isoformat()
 
-        valid_df = valid_df.sort_values("_ingested_at", kind="stable")
+        valid_df = valid_df.sort_values(["_ingested_at", "_source_file"], kind="stable")
         before_dedup = len(valid_df)
         valid_df = valid_df.drop_duplicates(subset=["order_id"], keep="last").reset_index(drop=True)
         duplicates_removed = before_dedup - len(valid_df)

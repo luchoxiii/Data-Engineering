@@ -9,7 +9,17 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _detect_project_root() -> Path:
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "pyproject.toml").exists():
+        return candidate
+    cwd = Path.cwd().resolve()
+    if (cwd / "pyproject.toml").exists():
+        return cwd
+    return candidate
+
+
+PROJECT_ROOT = _detect_project_root()
 UC_IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
 
