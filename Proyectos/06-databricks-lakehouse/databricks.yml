@@ -1,0 +1,215 @@
+# Databricks Asset Bundle (DAB) — Orquestación Medallion Multi-Cloud (Azure / AWS / GCP)
+# Usa la autenticación OAuth activa del Databricks CLI (`databricks auth login --host <URL>`)
+# o variables `DATABRICKS_HOST` / `DATABRICKS_CONFIG_PROFILE` sin hardcodear URLs ni tokens (OWASP A02).
+#
+# Ejemplos de despliegue real:
+#   Azure Databricks: databricks bundle deploy -t dev-azure && databricks bundle run medallion_retail_job -t dev-azure
+#   AWS Databricks:   databricks bundle deploy -t dev-aws   && databricks bundle run medallion_retail_job -t dev-aws
+#   GCP Databricks:   databricks bundle deploy -t dev-gcp   && databricks bundle run medallion_retail_job -t dev-gcp
+bundle:
+  name: retail-databricks-lakehouse
+
+variables:
+  uc_catalog:
+    description: "Catálogo destino en Unity Catalog"
+    default: "retail_lakehouse_dev"
+  landing_path:
+    description: "Ruta landing Unity Catalog: Volume portátil (/Volumes/<cat>/bronze/landing) o External Location (abfss://, s3://, gs://)"
+    default: "/Volumes/retail_lakehouse_dev/bronze/landing"
+  checkpoint_path:
+    description: "Ruta de checkpoints Auto Loader (Volume portátil en Azure/AWS/GCP)"
+    default: "/Volumes/retail_lakehouse_dev/bronze/checkpoints/orders_raw"
+  ingestion_mode:
+    description: "Modo de ingesta Bronze ('batch' o 'autoloader')"
+    default: "batch"
+  node_type_id:
+    description: "SKU de nodo por nube (Azure: Standard_DS3_v2 | AWS: m5d.large | GCP: n2-standard-4)"
+    default: "Standard_DS3_v2"
+  engineers_group:
+    description: "Grupo Unity Catalog/Account con permiso CAN_MANAGE_RUN sobre el job"
+    default: "data_engineers"
+  analysts_group:
+    description: "Grupo Unity Catalog/Account con permiso CAN_VIEW sobre el job"
+    default: "data_analysts"
+
+resources:
+  jobs:
+    medallion_retail_job:
+      name: "[${bundle.target}] Retail Medallion Lakehouse Pipeline"
+      max_concurrent_runs: 1
+      timeout_seconds: 3600
+      tags:
+        owner: "data-platform-team"
+        project: "06-databricks-lakehouse"
+        domain: "retail"
+        governance: "unity-catalog"
+      job_clusters:
+        - job_cluster_key: uc_medallion_cluster
+          new_cluster:
+            spark_version: "15.4.x-scala2.12"
+            node_type_id: "${var.node_type_id}"
+            num_workers: 2
+            # USER_ISOLATION (Unity Catalog Shared Access Mode) es compatible con Azure, AWS y GCP
+            # sin depender de un single_user_name fijo o específico de un tenant.
+            data_security_mode: USER_ISOLATION
+            spark_conf:
+              spark.sql.adaptive.enabled: "true"
+              spark.sql.ansi.enabled: "true"
+              spark.databricks.delta.retentionDurationCheck.enabled: "true"
+              spark.databricks.delta.properties.defaults.enableChangeDataFeed: "true"
+            custom_tags:
+              cost_center: "data-engineering"
+              environment: "${bundle.target}"
+      tasks:
+        - task_key: bronze_ingestion
+          job_cluster_key: uc_medallion_cluster
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze_ingestion.py
+            base_parameters:
+              catalog: "${var.uc_catalog}"
+              bronze_schema: "bronze"
+              landing_path: "${var.landing_path}"
+              checkpoint_path: "${var.checkpoint_path}"
+              batch_id: "{{job.run_id}}"
+              ingestion_mode: "${var.ingestion_mode}"
+
+        - task_key: silver_cleaning
+          depends_on:
+            - task_key: bronze_ingestion
+          job_cluster_key: uc_medallion_cluster
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ./notebooks/02_silver_cleaning.py
+            base_parameters:
+              catalog: "${var.uc_catalog}"
+              bronze_schema: "bronze"
+              silver_schema: "silver"
+              batch_id: "{{job.run_id}}"
+
+        - task_key: gold_aggregations
+          depends_on:
+            - task_key: silver_cleaning
+          job_cluster_key: uc_medallion_cluster
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ./notebooks/03_gold_aggregations.py
+            base_parameters:
+              catalog: "${var.uc_catalog}"
+              silver_schema: "silver"
+              gold_schema: "gold"
+      permissions:
+        - group_name: "${var.engineers_group}"
+          level: CAN_MANAGE_RUN
+        - group_name: "${var.analysts_group}"
+          level: CAN_VIEW
+
+targets:
+  # Alias por defecto (usa DATABRICKS_HOST o perfil OAuth activo del CLI)
+  dev:
+    mode: development
+    default: true
+
+  dev-azure:
+    mode: development
+    variables:
+      node_type_id: "Standard_DS3_v2"
+      landing_path: "/Volumes/retail_lakehouse_dev/bronze/landing"
+    resources:
+      jobs:
+        medallion_retail_job:
+          job_clusters:
+            - job_cluster_key: uc_medallion_cluster
+              new_cluster:
+                azure_attributes:
+                  availability: ON_DEMAND_AZURE
+
+  dev-aws:
+    mode: development
+    variables:
+      node_type_id: "m5d.large"
+      # Nota AWS Unity Catalog: usar Volume (/Volumes/...) o External Location con esquema s3:// (nunca s3a://)
+      landing_path: "/Volumes/retail_lakehouse_dev/bronze/landing"
+    resources:
+      jobs:
+        medallion_retail_job:
+          job_clusters:
+            - job_cluster_key: uc_medallion_cluster
+              new_cluster:
+                aws_attributes:
+                  availability: ON_DEMAND
+
+  dev-gcp:
+    mode: development
+    variables:
+      node_type_id: "n2-standard-4"
+      landing_path: "/Volumes/retail_lakehouse_dev/bronze/landing"
+    resources:
+      jobs:
+        medallion_retail_job:
+          job_clusters:
+            - job_cluster_key: uc_medallion_cluster
+              new_cluster:
+                gcp_attributes:
+                  availability: ON_DEMAND_GCP
+
+  prod:
+    mode: production
+    variables:
+      uc_catalog: "retail_lakehouse_prod"
+      landing_path: "/Volumes/retail_lakehouse_prod/bronze/landing"
+      checkpoint_path: "/Volumes/retail_lakehouse_prod/bronze/checkpoints/orders_raw"
+
+  prod-azure:
+    mode: production
+    variables:
+      uc_catalog: "retail_lakehouse_prod"
+      node_type_id: "Standard_DS3_v2"
+      landing_path: "/Volumes/retail_lakehouse_prod/bronze/landing"
+      checkpoint_path: "/Volumes/retail_lakehouse_prod/bronze/checkpoints/orders_raw"
+    resources:
+      jobs:
+        medallion_retail_job:
+          job_clusters:
+            - job_cluster_key: uc_medallion_cluster
+              new_cluster:
+                azure_attributes:
+                  availability: ON_DEMAND_AZURE
+
+  prod-aws:
+    mode: production
+    variables:
+      uc_catalog: "retail_lakehouse_prod"
+      node_type_id: "m5d.large"
+      landing_path: "/Volumes/retail_lakehouse_prod/bronze/landing"
+      checkpoint_path: "/Volumes/retail_lakehouse_prod/bronze/checkpoints/orders_raw"
+    resources:
+      jobs:
+        medallion_retail_job:
+          job_clusters:
+            - job_cluster_key: uc_medallion_cluster
+              new_cluster:
+                aws_attributes:
+                  availability: ON_DEMAND
+
+  prod-gcp:
+    mode: production
+    variables:
+      uc_catalog: "retail_lakehouse_prod"
+      node_type_id: "n2-standard-4"
+      landing_path: "/Volumes/retail_lakehouse_prod/bronze/landing"
+      checkpoint_path: "/Volumes/retail_lakehouse_prod/bronze/checkpoints/orders_raw"
+    resources:
+      jobs:
+        medallion_retail_job:
+          job_clusters:
+            - job_cluster_key: uc_medallion_cluster
+              new_cluster:
+                gcp_attributes:
+                  availability: ON_DEMAND_GCP

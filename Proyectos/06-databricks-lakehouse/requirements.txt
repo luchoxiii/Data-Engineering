@@ -1,0 +1,10 @@
+# Dependencias core Lakehouse Medallion (Delta Lake + PyArrow + Pandas + NumPy) y tests
+deltalake>=0.18.0
+pyarrow>=16.0.0,<20.0.0
+pandas>=2.2.0,<3.0.0
+numpy>=1.26.0,<3.0.0
+python-dotenv>=1.0.1,<2.0.0
+pytest>=8.0.0,<10.0.0
+
+# Nota Databricks/Spark: los notebooks en notebooks/ se ejecutan en Databricks Runtime (PySpark 3.5+)
+# pyspark>=3.5.0,<4.0.0

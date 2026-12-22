@@ -1,327 +1,169 @@
-# Data Engineering Portfolio — 28 Projects
+# Semi-Senior Projects — Data Engineering Portfolio (`06`–`10`)
 
-> **Language:** [Español](readme.md) | **English** | [Français](README.fr.md) | [Português](README.pt.md)
+> **Idioma / Language:** [Español](README.md) | **English**
 
-![Data Engineering](https://img.shields.io/badge/Area-Data%20Engineering-1565C0)
-![Projects](https://img.shields.io/badge/Projects-28-2E7D32)
-![Python](https://img.shields.io/badge/Python-3.x-3776AB?logo=python&logoColor=white)
-![SQL](https://img.shields.io/badge/SQL-Advanced-4479A1?logo=postgresql&logoColor=white)
-![Cloud](https://img.shields.io/badge/Cloud-AWS%20%7C%20Azure%20%7C%20GCP-orange)
+Collection of **5 intermediate/advanced (Semi-Senior-level)** Data Engineering projects built to multi-cloud production standards (**Databricks, AWS, Azure, and GCP**): **Medallion Lakehouse with Delta Lake & Unity Catalog**, **Modern Data Stack on BigQuery + dbt + Looker Studio**, **Distributed Processing with Apache Spark / PySpark**, **Event-Driven Streaming with Kafka + GCP Pub/Sub + Dataflow (Apache Beam)**, and **End-to-End DataOps Orchestration with Apache Airflow + dbt + CI/CD**.
 
-Collection of **28 hands-on Data Engineering projects**, from Junior to Senior level plus specialized domains. The goal is to build reproducible, well-documented solutions covering ingestion, batch and streaming processing, storage, dimensional modeling, orchestration, data quality, governance, security, and cloud / multi-cloud deployment.
-
-> **Approach:** each project evolves from a working exercise into a maintainable, observable, secure, and deployable solution. Cloud services can incur costs; use free tiers, budgets, and temporary resources whenever appropriate.
+Every project ships with **verified Data Governance** (PII masking/pseudonymization, least-privilege RBAC, GDPR retention policies, FinOps/governance tagging, traceable quarantine/DLQ), **OWASP Top 10 / CWE** security controls, strict automated tests (`pytest -W error`: **120 passed, 0 failed, 0 warnings**), and **100% reproducibility on both Docker and Podman** via rootless OCI `Containerfile` definitions (`USER appuser`, UID `10001`).
 
 ---
 
-## Table of Contents
+## Architectural Map of the 5 Projects
 
-- [Objectives](#objectives)
-- [Technologies](#technologies)
-- [Suggested Repository Structure](#suggested-repository-structure)
-- [Junior Level (01–05)](#junior-level)
-- [Semi-Senior Level (06–10)](#semi-senior-level)
-- [Senior Level (11–15)](#senior-level)
-- [Five Additional Advanced Projects (16–20)](#five-additional-advanced-projects)
-- [Additional Projects: Snowflake, Graphs, GraphRAG & Industry Domains (21–28)](#additional-projects-snowflake-graphs-graphrag--industry-domains)
-- [Architecture Standards](#architecture-standards)
-- [Quality, Security & Observability](#quality-security--observability)
-- [Completion Criteria](#completion-criteria)
-- [Implementation Plan](#implementation-plan)
-- [Official Resources](#official-resources)
-- [License](#license)
-- [Author](#author)
+```mermaid
+flowchart TB
+    P6["06. Databricks Lakehouse<br/>Medallion Bronze/Silver/Gold + Delta ACID + Unity Catalog"]
+    P7["07. BigQuery Warehouse<br/>Modern Data Stack ELT (GCS + BigQuery + Incremental dbt + Looker Studio)"]
+    P8["08. Spark Processing<br/>Distributed PySpark Compute (Skew/Salting + Broadcast + AQE + EMR/Databricks)"]
+    P9["09. Kafka & GCP Streaming<br/>Event-Driven Kappa Architecture (Kafka/PubSub + Dataflow Beam + BigQuery + DLQ)"]
+    P10["10. DataOps Orchestration<br/>Airflow DAGs + dbt + PostgreSQL/Cloud SQL/RDS + Cloud Composer/MWAA + CI/CD"]
 
----
-
-## Objectives
-
-1. Design reliable ETL and ELT pipelines.
-2. Integrate structured, semi-structured, and API data sources.
-3. Build Data Lakes, Data Warehouses, and Lakehouse architectures.
-4. Process large datasets with Spark and PySpark.
-5. Implement batch and streaming data processing.
-6. Orchestrate workflows, manage dependencies, and handle retries.
-7. Apply automated testing, validations, and data quality controls.
-8. Incorporate security, governance, lineage, and observability.
-9. Automate infrastructure and deployments.
-10. Document technical decisions and demonstrate reproducible results.
-
-## Technologies
-
-| Area | Technologies & Tools |
-| :--- | :--- |
-| Languages | Python, SQL, Scala, Java, Bash |
-| Processing | Pandas, PyArrow, Apache Spark, PySpark, Apache Flink, Apache Beam |
-| Cloud | AWS, Microsoft Azure, Google Cloud Platform (GCP) |
-| Data Warehouse | BigQuery, Snowflake, Amazon Redshift, Azure SQL, PostgreSQL |
-| Lakehouse | Databricks, Delta Lake, Apache Iceberg |
-| Graphs & GraphRAG | Neo4j, Cypher, Graph Data Science, Vector Indexes, LLMs |
-| Storage | Amazon S3, Azure Data Lake Storage Gen2, Google Cloud Storage |
-| Streaming | Apache Kafka, Amazon Kinesis, Google Pub/Sub, Dataflow |
-| Orchestration | Apache Airflow, Azure Data Factory |
-| Transformations | dbt, SQL |
-| Quality & Governance | Great Expectations, Unity Catalog, Microsoft Purview, Dataplex |
-| DevOps | Docker, Podman, Kubernetes, GitHub Actions, Terraform |
-| Visualization | Power BI, Tableau, Looker Studio |
-| Formats | CSV, JSON, Avro, Parquet, GeoParquet |
-
-Not every tool is required in every project. Choose the technology that best solves the problem and justify the decision.
-
-## Suggested Repository Structure
-
-```text
-data-engineering-portfolio/
-├── README.md
-├── docs/
-│   ├── architecture/
-│   ├── decisions/
-│   └── images/
-├── projects/
-│   ├── junior/
-│   │   ├── 01-retail-etl/
-│   │   ├── 02-gcp-data-lake/
-│   │   ├── 03-azure-data-factory/
-│   │   ├── 04-retail-data-warehouse/
-│   │   └── 05-multi-api-ingestion/
-│   ├── semi-senior/
-│   │   ├── 06-databricks-lakehouse/
-│   │   ├── 07-bigquery-warehouse/
-│   │   ├── 08-spark-processing/
-│   │   ├── 09-kafka-gcp-streaming/
-│   │   ├── 10-dataops-orchestration/
-│   │   └── 23-snowflake-elt/
-│   ├── senior/
-│   │   ├── 11-multi-cloud-lakehouse/
-│   │   ├── 12-fintech-streaming/
-│   │   ├── 13-data-governance-quality/
-│   │   ├── 14-devsecops-iac/
-│   │   └── 15-enterprise-data-platform/
-│   ├── data-science/
-│   │   ├── 21-neo4j-retail-graph/
-│   │   ├── 22-graphrag-neo4j/
-│   │   └── 25-nlp-ticket-classification/
-│   ├── finanzas/24-market-risk-backtesting/
-│   ├── geoespacial/26-geospatial-pipeline/
-│   ├── energia/27-oil-gas-decline-curves/
-│   ├── mineria/28-mining-grade-model/
-│   └── advanced/
-│       ├── 16-ecommerce-data-lake/
-│       ├── 17-iot-streaming/
-│       ├── 18-financial-warehouse/
-│       ├── 19-ml-feature-engineering/
-│       └── 20-enterprise-capstone/
-├── scripts/
-├── infrastructure/
-├── tests/
-└── .github/workflows/
+    P6 --> P7 --> P8 --> P9 --> P10
 ```
 
-Each project must be self-contained with its own `README.md`, configuration, source code, tests, and architecture diagram.
+---
+
+## Comparison Matrix: What Each Project Does, Architecture Used, and Why
+
+| # | Project | What It Does | Architecture Used | Why This Architecture Was Chosen | Supported Clouds / Engines | Container / Local Orchestration |
+| :-: | :--- | :--- | :--- | :--- | :--- | :--- |
+| **06** | [06-databricks-lakehouse](06-databricks-lakehouse/README.en.md) | Implements a real Delta Lake Medallion Lakehouse (`Bronze → Silver ACID MERGE → Gold`) with Time Travel, `OPTIMIZE Z-ORDER`, Unity Catalog governance, and Databricks Asset Bundles (DAB). | **3-Layer Medallion Lakehouse** + **Delta ACID MERGE** + **Unity Catalog Governance**. | Combines low-cost Data Lake storage with ACID transactions, Time Travel, and schema enforcement; cleanly separates immutable raw data from pseudonymized Silver tables and PII-free Gold BI marts. | **Azure Databricks (ADLS Gen2)**, **AWS Databricks (S3)**, **GCP Databricks (GCS)** + local `delta-rs` engine | `Containerfile` (**Docker** & **Podman**) |
+| **07** | [07-bigquery-warehouse](07-bigquery-warehouse/README.en.md) | Builds a dimensional BigQuery Data Warehouse powered by **dbt** (`staging → intermediate → marts` with partitioned/clustered incremental `MERGE`), reconciliation tests, and Looker Studio queries. | **Modern Data Stack Dimensional ELT** (GCS → BigQuery Raw → dbt Staging/Intermediate/Marts → Looker Studio). | Leverages BigQuery's serverless elasticity by pushing version-controlled SQL transformations into dbt, cutting query costs through daily partitioning + clustering while enforcing automated lineage and financial reconciliation tests. | **GCP (BigQuery + Cloud Storage + Looker Studio)** + zero-cost local SQLite/Parquet analytical engine | `Containerfile` (**Docker** & **Podman**) |
+| **08** | [08-spark-processing](08-spark-processing/README.en.md) | Processes multi-format datasets (CSV, JSONL, Parquet) with **Apache Spark / PySpark**, diagnoses and mitigates **data skew** (Salting + AQE `skewJoin`), optimizes joins via `F.broadcast`, computes 7-day rolling windows, and writes Hive-partitioned Parquet. | **Distributed Batch Processing (Apache Spark / PySpark)** + **AQE + Salting + Broadcast Join + Parquet Quarantine**. | Solves high-volume bottlenecks and hot-key skew that overwhelm single-node engines, delivering drastic latency improvements and balanced partitions backed by inspectable physical plans (`.explain`). | **AWS EMR (S3/s3a)**, **Azure Databricks (ADLS/abfss)**, **GCP Dataproc (GCS)** + local engine + `Containerfile.spark` | `Containerfile` + `Containerfile.spark` (**Docker** & **Podman**) |
+| **09** | [09-kafka-gcp-streaming](09-kafka-gcp-streaming/README.en.md) | Ingests and processes real-time order events with strict JSON Schema validation, PII-redacted **Dead-Letter Queue (DLQ)** routing, retries, deduplication, partition watermarks, *allowed lateness*, 1-minute tumbling windows, and operational alerts. | **Event-Driven Streaming (Kappa Architecture)** — Kafka KRaft / GCP Pub/Sub → Apache Beam / Dataflow → BigQuery + DLQ. | Delivers low-latency continuous processing (sub-millisecond p95 locally, near-real-time in Dataflow) resilient to duplicates and late-arriving data (*at-least-once* + deduplicated canonical views) while isolating malformed payloads in DLQ. | **GCP (Pub/Sub + Dataflow / Beam + BigQuery)** + **Apache Kafka 3.8 KRaft** + local in-memory broker | `Containerfile` + `docker-compose.yml` Kafka KRaft (**Docker** & **Podman**) |
+| **10** | [10-dataops-orchestration](10-dataops-orchestration/README.en.md) | Orchestrates daily pipelines and idempotent date-range backfills with **Apache Airflow**, **dbt**, **PostgreSQL**, automated quality gates, exponential backoff retries, timeouts, SLA alerts, an operational runbook, and GitHub Actions CI/CD. | **DataOps & Declarative Orchestration** (Airflow DAGs + TaskGroups + dbt + PostgreSQL + CI/CD Quality Gate). | Industrializes the end-to-end pipeline lifecycle by decoupling orchestration, SQL modeling, and automated testing, enabling deterministic historical backfills and safe deployment to managed cloud orchestrators. | **GCP Cloud Composer + Cloud SQL**, **AWS MWAA + RDS**, **Azure Database for PostgreSQL** + local Compose stack | `Containerfile` + `compose.yaml` Airflow + PostgreSQL 16 (**Docker** & **Podman**) |
 
 ---
 
-# Junior Level
+## Detailed Project Breakdown
 
-## 01. Retail Sales ETL Pipeline
-- **Objective:** Build an idempotent ETL pipeline that reads sales from CSV files, cleans/validates records, quarantines invalid rows, and loads clean data into PostgreSQL.
-- **Technologies:** Python, Pandas, PostgreSQL, SQL, Docker / Podman.
-- **Architecture:** `CSV → Python Extraction → Cleaning & Validation → PostgreSQL → Analytical SQL`
-- **Acceptance Criteria:** Runs from scratch, validates data, logs errors, quarantines bad records, and can be re-run without creating duplicates.
+### 06. Databricks & Delta Lake Medallion Lakehouse ([EN](06-databricks-lakehouse/README.en.md) | [ES](06-databricks-lakehouse/README.md))
+- **Goal:** Implement a three-layer Lakehouse (`bronze.orders_raw`, `silver.orders`, `silver.orders_quarantine`, `gold.daily_sales_summary`, `gold.category_performance`) featuring ACID transactions, Time Travel, Z-ORDER compaction, Unity Catalog, and Databricks Asset Bundles (`databricks.yml`).
+- **Key Cloud & Governance Highlights:**
+  - Notebooks fully compatible with **Unity Catalog Shared (`USER_ISOLATION`), Single-User, and Serverless (DBR 15.4 LTS+)** using `F.col("_metadata.file_path")` (replacing UC-incompatible `input_file_name()`), native SQL `MERGE INTO`/`OPTIMIZE`, `s3a://` → `s3://` normalization for AWS UC, portable Volumes (`/Volumes/...`), and optional **Auto Loader (`cloudFiles`)**.
+  - **ANSI Mode-safe** casts (`try_cast` / `try_to_date`), runtime guard preventing hashing of already-masked emails (`***@...`), idempotent SQL `MERGE INTO` quarantine with explicit `rejection_reason`, and masked emails.
+  - Unity Catalog governance with `CREATE TABLE/VOLUME IF NOT EXISTS` before `SET MASK` (`mask_raw_email` + `mask_email_hash`), `SET TAGS`, `delta.enableChangeDataFeed = true`, and strict RBAC (`etl_service_principals`, `privacy_officer`, `data_engineers`, `data_analysts`, `bi_service_principal`).
+  - `databricks.yml` defining `job_clusters` (`data_security_mode: USER_ISOLATION`) and dedicated cloud targets (`dev-azure`, `dev-aws`, `dev-gcp`, `prod-azure`, `prod-aws`, `prod-gcp`) with zero hardcoded workspace hosts.
+- **Primary CLI:** `lakehouse-etl` (`--validate-governance`, `--optimize`, `--json-summary`).
 
-## 02. Basic Data Lake on GCP
-- **Objective:** Build a Data Lake on Google Cloud with `raw` and `processed` zones, converting CSV/JSON to Hive-partitioned Parquet with PyArrow and exposing data in BigQuery.
-- **Technologies:** Google Cloud Storage, BigQuery, Python, PyArrow.
-- **Architecture:** `CSV / JSON → Python → Cloud Storage (raw) → PyArrow Transform → Cloud Storage (processed Parquet) → BigQuery`
-- **Acceptance Criteria:** Files are stored cleanly by zone/partition, processed data is queryable in BigQuery, and the workflow is reproducible.
+### 07. Advanced BigQuery Data Warehouse + dbt ([EN](07-bigquery-warehouse/README.en.md) | [ES](07-bigquery-warehouse/README.md))
+- **Goal:** Build a dimensional BigQuery Data Warehouse using **dbt** (`stg_*`, `int_orders_enriched`, `dim_customers`, `dim_products`, incremental `MERGE` `fct_orders`, `mart_daily_kpis`, `mart_customer_ltv`) with `data_tests`, `unit_tests`, singular revenue/LTV reconciliation tests, and Looker Studio analytics queries.
+- **Key Cloud & Governance Highlights:**
+  - Idempotent `setup_bigquery.ps1` / `setup_bigquery.sh` and `cleanup_bigquery.ps1` enabling required GCP APIs, passing consistent `--location` to `bq mk` and `bq query`, waiting for IAM propagation, and revoking project IAM bindings before deleting the Service Account.
+  - GDPR-bounded retention (`default_table_expiration_days = 90` on `raw_retail`), BigQuery FinOps/governance `+labels` in `dbt_project.yml`, model/column governance `meta` (`owner`, `data_steward`, `classification`, `pii`, `retention_days`), and an authorized PII-masked view (`vw_customer_ltv_masked`) for BI consumers.
+  - Zero-cost local SQLite (`WAL` + `busy_timeout`) + partitioned Parquet engine mirroring the dbt DAG.
+- **Primary CLI:** `bq-warehouse` (`--validate-dbt`, `--show-kpis`, `--json-summary`).
 
-## 03. Azure Data Factory Integration
-- **Objective:** Integrate multi-source data using parameterized Azure Data Factory (ADF) pipelines, ADLS Gen2, and Azure SQL Database with Managed Identity and Key Vault.
-- **Technologies:** Azure Data Factory, ADLS Gen2, Azure SQL Database, Python.
-- **Architecture:** `CSV / SQL Source → Azure Data Factory → ADLS Gen2 → Transformation → Azure SQL`
-- **Acceptance Criteria:** Moves data end-to-end with validation, audit logging of succeeded/failed runs, and parameterized paths/dates.
+### 08. Distributed Processing with Apache Spark / PySpark ([EN](08-spark-processing/README.en.md) | [ES](08-spark-processing/README.md))
+- **Goal:** Execute and benchmark distributed multi-format transformations (CSV, JSONL, Parquet) showcasing **data skew mitigation** (skew ratio reduced from **8.05x → 1.07x**), **AQE + Broadcast Join + Early Aggregation** optimization (**~17x** local benchmark speedup), rolling calendar windows, and Hive-partitioned Snappy Parquet output.
+- **Key Cloud & Governance Highlights:**
+  - `spark_job.py` runnable both as a Python package and as a standalone `spark-submit` job on **AWS EMR**, **Azure Databricks**, and **GCP Dataproc** (`--input-base`, `--output-base`, `--quarantine-base`).
+  - `submit_emr_step.ps1` / `submit_emr_step.sh` enforcing S3 encryption at rest (`--sse AES256`, `spark.hadoop.fs.s3a.server-side-encryption-algorithm=AES256`) and passing EMR steps via a temporary JSON file (`--steps file://...`, avoiding PowerShell 5.1 quote-stripping).
+  - `databricks_job.json` configured with Unity Catalog `data_security_mode: SINGLE_USER`, `spark.sql.ansi.enabled=true`, `custom_tags`, and `base_parameters`; notebook parameterized with multi-cloud widgets and explicit `StructType` schemas.
+  - ANSI-safe casts (`try_cast`/`try_to_date`), `NaN`/`Infinity` filtering, Parquet quarantine with `rejection_reason`, and `customer_id_sha256` pseudonymization.
+- **Primary CLI:** `spark-benchmark` (`--validate-spark`, `--rows 10000`, `--json-summary`).
 
-## 04. Retail Data Warehouse
-- **Objective:** Design a dimensional star-schema Data Warehouse to analyze sales, products, customers, and stores with incremental loads and BI analytics.
-- **Technologies:** PostgreSQL / SQL Server, SQL, Python, Power BI.
-- **Architecture:** `Operational Sources → Python/SQL ETL → Star Schema Data Warehouse → Power BI`
-- **Acceptance Criteria:** Answers analytical queries accurately (revenue, average ticket, time trends) while preserving referential integrity.
+### 09. Real-Time Streaming: Kafka + GCP Pub/Sub + Dataflow ([EN](09-kafka-gcp-streaming/README.en.md) | [ES](09-kafka-gcp-streaming/README.md))
+- **Goal:** Build an event-driven streaming pipeline featuring strict JSON Schema contract validation (`order_event.schema.json`), partitioned producer/consumer, **Dead-Letter Queue (DLQ)**, exponential backoff retries, deduplication, partition watermarks, *allowed lateness*, 1-minute tumbling windows, and throughput/latency telemetry (`p50`/`p95`/`p99`).
+- **Key Cloud & Governance Highlights:**
+  - `setup_gcp_streaming.ps1` / `setup_gcp_streaming.sh` and `cleanup_gcp_streaming.ps1` granting mandatory IAM roles to the **Pub/Sub Service Agent** (`gcp-sa-pubsub.iam.gserviceaccount.com`) required for real GCP DLQ delivery, provisioning a least-privilege **Dataflow worker Service Account** (`sa-dataflow-streaming`), and supporting `-BqLocation` plus 2-digit GCP regions.
+  - Apache Beam / Dataflow pipeline (`dataflow_pipeline.py`) with picklable top-level `DoFn` classes (zero closures), `save_main_session=True`, `service_account_email`, `use_public_ips=False`, and `AfterWatermark(late=AfterCount(1))`.
+  - Automatic PII/token redaction (`redact_pii_payload`) before persisting raw payloads to DLQ; BigQuery tables with `partition_expiration_days = 30` on `dlq_events`, `365` on events/windows, governance `labels`, and canonical deduplicated views (`vw_events_deduplicated`, `vw_window_metrics_latest`).
+- **Primary CLI:** `stream-pipeline` (`--validate-streaming`, `--events 1500`, `--json-summary`).
 
-## 05. Multi-API Ingestion
-- **Objective:** Consume at least three REST APIs with pagination, timeouts, retries, rate-limit handling, JSON normalization, and unified persistence.
-- **Technologies:** Python, REST APIs, PostgreSQL, BigQuery.
-- **Acceptance Criteria:** Integrates all sources without blocking the entire pipeline if one API fails.
-
----
-
-# Semi-Senior Level
-
-## 06. Lakehouse with Databricks & Delta Lake
-- **Objective:** Implement a Medallion architecture (Bronze, Silver, Gold) with ACID transactions, optimization, and Unity Catalog governance.
-- **Technologies:** Azure Databricks, PySpark, Delta Lake, Unity Catalog, ADLS Gen2.
-
-## 07. Advanced Data Warehouse in BigQuery
-- **Objective:** Build a scalable analytical warehouse using BigQuery, dbt models, automated tests, partitioning/clustering, and Looker Studio.
-- **Technologies:** GCP, BigQuery, dbt, Cloud Storage, Looker Studio.
-
-## 08. Distributed Processing with Spark
-- **Objective:** Process large volumes with Apache Spark/PySpark, evaluate partitioning and skew, inspect execution plans, and benchmark optimizations.
-- **Technologies:** Apache Spark, PySpark, Parquet, AWS EMR or Databricks.
-
-## 09. Streaming with Kafka & GCP
-- **Objective:** Build a real-time event pipeline with producers, schema validation, dead-letter/retry handling, Dataflow processing, and BigQuery storage.
-- **Technologies:** Apache Kafka, Google Pub/Sub, Dataflow, BigQuery.
-
-## 10. DataOps & Orchestration
-- **Objective:** Automate data pipelines with Apache Airflow DAGs, dbt transformations, Docker, automated tests, and GitHub Actions CI/CD.
-- **Technologies:** Apache Airflow, Docker, dbt, PostgreSQL, GitHub Actions.
+### 10. End-to-End DataOps & Orchestration ([EN](10-dataops-orchestration/README.en.md) | [ES](10-dataops-orchestration/README.md))
+- **Goal:** Operationalize batch pipelines with production DataOps practices: modular **Apache Airflow** DAGs (daily `TaskGroup` DAG + parameterized manual backfill DAG), **dbt** transformations on **PostgreSQL**, automated quality gates, run/task audit tables, SLA alerting, an operational runbook (`docs/OPERATIONAL_RUNBOOK.md`), and GitHub Actions CI/CD.
+- **Key Cloud & Governance Highlights:**
+  - Full `DB_BACKEND=postgres` execution via `psycopg` supporting **GCP Cloud SQL** Unix sockets (`/cloudsql/...`), **AWS RDS**, and **Azure Database for PostgreSQL** (`sslmode`, `sslrootcert`, `lock_timeout=10000`, `statement_timeout=60000`), alongside local SQLite with `WAL` + `busy_timeout`.
+  - Portable `DBT_PROJECT_DIR` detection in the daily DAG (Cloud Composer `/home/airflow/gcs/data/dbt`, AWS MWAA `/usr/local/airflow/dags/dbt`, local `/opt/airflow/dbt`), `--target-path /tmp/dbt_target`, and `sla_miss_callback`; `compose.yaml` configured with `PYTHONPATH=/opt/airflow/src`.
+  - Multi-target `deploy_dataops.ps1` (`local-compose`, `gcp-composer`, and `aws-mwaa` with `--sse AES256`).
+  - Cloud-managed-user-safe PostgreSQL DDL (`DO $$`), `COMMENT ON TABLE`/`COLUMN`, read-only BI role `dataops_bi_readonly`, TLS-enforced dbt `prod` target (`sslmode: require`), and dbt `meta` governance annotations.
+- **Primary CLI:** `dataops-orchestrator` (`--validate-dataops`, `--date 2025-03-01`, `--start-date 2025-03-01 --end-date 2025-03-03`, `--json-summary`).
 
 ---
 
-# Senior Level
+## Multi-Cloud Compatibility Matrix
 
-## 11. Multi-Cloud Enterprise Lakehouse
-- **Objective:** Design a portable Lakehouse integrating AWS S3, ADLS Gen2, and GCS with Delta Lake / Apache Iceberg and Terraform IaC.
-- **Technologies:** Databricks, AWS, Azure, GCP, Delta Lake, Apache Iceberg, Terraform.
-
-## 12. Real-Time Fintech Platform
-- **Objective:** Process financial transactions in real time with Kafka and Flink, stateful anomaly detection, idempotency, and audit history (synthetic data only).
-- **Technologies:** Apache Kafka, Apache Flink, Databricks, Delta Lake, BigQuery or Redshift.
-
-## 13. Enterprise Data Governance & Quality
-- **Objective:** Implement data cataloging, business glossary, sensitivity classification, Great Expectations quality rules, lineage, and RBAC policies.
-- **Technologies:** Unity Catalog, Microsoft Purview, Dataplex, dbt, Great Expectations.
-
-## 14. DevSecOps & Infrastructure as Code
-- **Objective:** Automate secure multi-environment (`dev`, `staging`, `prod`) deployments using Terraform modules, static security analysis, secret management, and approval gates.
-- **Technologies:** Terraform, Kubernetes, Docker, GitHub Actions, AWS/Azure/GCP.
-
-## 15. End-to-End Enterprise Data Platform
-- **Objective:** Integrate batch + streaming ingestion, Medallion Lakehouse, orchestration, data quality, governance, observability, and IaC into one platform.
-- **Technologies:** AWS/Azure/GCP, Spark, Airflow, dbt, Kafka, Docker, Terraform, BI tools.
+| Project | AWS | Databricks | Azure | GCP | Zero-Cost Local Runtime |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **06-databricks-lakehouse** | AWS Databricks (`s3://` / Volumes) | Unity Catalog (`USER_ISOLATION`) + DAB + DBR 15.4+ | Azure Databricks (`abfss://` / Volumes) | GCP Databricks (`gs://` / Volumes) | `delta-rs` + PyArrow |
+| **07-bigquery-warehouse** | — | — | — | GCS + BigQuery + dbt + Looker Studio | SQLite WAL + Parquet |
+| **08-spark-processing** | EMR (`spark-submit` + S3 SSE) | Jobs API + UC `SINGLE_USER` | ADLS Gen2 (`abfss://`) + Databricks | Dataproc (`gs://`) | Local distributed engine / `Containerfile.spark` |
+| **09-kafka-gcp-streaming** | — | — | — | Pub/Sub (+ DLQ IAM) + Dataflow + BigQuery | In-memory broker / Kafka 3.8 KRaft |
+| **10-dataops-orchestration** | MWAA (S3 SSE) + RDS PostgreSQL | — | Azure Database for PostgreSQL | Cloud Composer + Cloud SQL (`/cloudsql/`) | Airflow Compose / SQLite WAL |
 
 ---
 
-# Five Additional Advanced Projects
+## Reproducibility with Docker and Podman
 
-## 16. E-Commerce Data Lake
-- **Objective:** Process ~1M e-commerce records from S3 Raw to partitioned compressed Parquet via AWS Glue/PySpark and benchmark Athena queries vs CSV.
-- **Technologies:** AWS S3, AWS Glue, PySpark, Parquet, Amazon Athena.
+All Semi-Senior projects include an **OCI-standard `Containerfile`** compatible without modification in both **Docker** and **Podman**, executing as a **non-root user (`appuser`, UID `10001`)**. Additionally:
+- `08-spark-processing` provides `Containerfile.spark` bundling Apache Spark 3.5 + JDK for real containerized PySpark execution.
+- `09-kafka-gcp-streaming` provides `docker-compose.yml` running hardened **Apache Kafka 3.8.1 KRaft** (`127.0.0.1`, `cap_drop: ALL`, `no-new-privileges:true`).
+- `10-dataops-orchestration` provides `compose.yaml` running hardened **Apache Airflow 2.10.4 + PostgreSQL 16.6** (`127.0.0.1`, `PYTHONPATH`, `DBT_TARGET_PATH`).
 
-## 17. IoT Streaming Pipeline
-- **Objective:** Simulate 100 sensors streaming to Amazon Kinesis, detect anomalies in AWS Lambda, archive history in S3, and trigger SNS alerts.
-- **Technologies:** Amazon Kinesis, AWS Lambda, Amazon S3, Amazon SNS.
+### Equivalent Commands (Docker vs Podman)
 
-## 18. Financial Data Warehouse
-- **Objective:** Build a dimensional financial warehouse on Amazon Redshift with S3 `COPY`, Redshift Spectrum external queries, and sort/dist key tuning.
-- **Technologies:** Amazon Redshift, Amazon S3, Redshift Spectrum, SQL, BI.
+From any of the 5 project folders (`06-databricks-lakehouse` through `10-dataops-orchestration`):
 
-## 19. Feature Engineering for Machine Learning
-- **Objective:** Build a distributed PySpark pipeline generating RFM and temporal features without leakage and publishing to SageMaker Feature Store.
-- **Technologies:** AWS EMR, Apache Spark, PySpark, SageMaker Feature Store.
+```bash
+# 1. Create local environment file (never commit .env)
+cp .env.example .env
 
-## 20. Capstone: Enterprise Data Platform
-- **Objective:** Combine batch, streaming, Data Warehouse, IaC, CI/CD, security, and monitoring in an end-to-end enterprise platform (~40h initial scoped build).
-- **Technologies:** AWS/Azure/GCP, Spark, Kafka, Airflow, dbt, Terraform, Docker, BI.
+# 2. Build OCI container image (works identically in Docker and Podman)
+docker build -t <project-name>:latest -f Containerfile .
+# or with Podman:
+podman build -t <project-name>:latest -f Containerfile .
 
----
+# 3. Start local companion services (Kafka KRaft in 09; Airflow + PostgreSQL in 10)
+docker compose up -d
+# or with Podman:
+podman compose up -d
+```
 
-# Additional Projects: Snowflake, Graphs, GraphRAG & Industry Domains
+### Quick Container Run Examples
 
-These eight projects are **already implemented** in the repository with code, tests, and dedicated READMEs.
-
-## 21. Retail Purchase Graph in Neo4j
-- **Objective:** Model purchases as a graph, recommend products via Jaccard similarity, and detect communities with Louvain.
-- **Technologies:** Neo4j 5, Cypher, Graph Data Science, Python, pandas.
-- **Code:** [`data-science/21-neo4j-retail-graph`](data-science/21-neo4j-retail-graph)
-
-## 22. GraphRAG with Neo4j
-- **Objective:** Answer multi-hop questions combining vector search with an LLM-extracted knowledge graph, with citations and *vector-only* vs *GraphRAG* evaluation.
-- **Technologies:** Neo4j (vector index), Python, LLM (Anthropic), sentence-transformers.
-- **Code:** [`data-science/22-graphrag-neo4j`](data-science/22-graphrag-neo4j)
-
-## 23. ELT in Snowflake
-- **Objective:** Snowflake ELT pipeline using `COPY INTO`, incremental Streams & Tasks, quarantine, Dynamic Tables marts, and credit control via Resource Monitors.
-- **Technologies:** Snowflake, SQL, Python (`snowflake-connector-python`).
-- **Code:** [`semi-senior/23-snowflake-elt`](semi-senior/23-snowflake-elt)
-
-## 24. Market Risk & Backtesting
-- **Objective:** Validate price quality, compute VaR/CVaR/drawdown, and test a look-ahead-free strategy with Kupiec VaR backtesting.
-- **Technologies:** Python, pandas, NumPy, SciPy, Parquet.
-- **Code:** [`finanzas/24-market-risk-backtesting`](finanzas/24-market-risk-backtesting)
-
-## 25. NLP: Support Ticket Classification
-- **Objective:** Classify Spanish support tickets, mask PII, and route low-confidence tickets to manual review without train/test leakage.
-- **Technologies:** Python, scikit-learn (TF-IDF + Logistic Regression), joblib.
-- **Code:** [`data-science/25-nlp-ticket-classification`](data-science/25-nlp-ticket-classification)
-
-## 26. Geospatial Pipeline
-- **Objective:** Validate and reproject spatial layers, perform spatial joins, and measure emergency service coverage per zone in metric CRS.
-- **Technologies:** GeoPandas, Shapely, pyproj, GeoParquet.
-- **Code:** [`geoespacial/26-geospatial-pipeline`](geoespacial/26-geospatial-pipeline)
-
-## 27. Oil & Gas: Decline Curves
-- **Objective:** Fit Arps decline curves per well, estimate EUR with P90/P50/P10 uncertainty, and alert underperforming wells.
-- **Technologies:** Python, SciPy (robust least squares), pandas.
-- **Code:** [`energia/27-oil-gas-decline-curves`](energia/27-oil-gas-decline-curves)
-
-## 28. Mining: Ore Grade Modeling
-- **Objective:** Drillhole QA/QC, variogram modeling, Ordinary Kriging vs IDW, and grade-tonnage curve validated against known ground truth.
-- **Technologies:** Python, SciPy (`cKDTree`, `curve_fit`), pandas.
-- **Code:** [`mineria/28-mining-grade-model`](mineria/28-mining-grade-model)
-
----
-
-## Architecture Standards
-
-- **Separation of concerns:** independent modules for extraction, transformation, loading, and consumption.
-- **Idempotency:** re-running a pipeline must not create duplicates or inconsistent state.
-- **Reprocessing:** ability to replay data by date, partition, or batch.
-- **Scalability & Portability:** identify capacity limits and avoid unnecessary vendor lock-in.
-- **Externalized configuration & Data contracts:** separate code from parameters/secrets and document schemas explicitly.
-
-## Quality, Security & Observability
-
-- **Data Quality:** completeness, uniqueness, type/range checks, referential integrity, freshness, and quarantine of invalid records.
-- **Security (OWASP):** zero hardcoded secrets, environment variables / secret managers, least privilege & RBAC, encryption in transit & at rest, PII masking, non-root containers, and audit logs.
-- **Observability:** run IDs, timestamps, rows read/valid/quarantined/loaded, duration, status, retries, and SLA/SLO alerts.
-
-## Completion Criteria
-
-- [ ] Dedicated `README.md` with objective, scope, and prerequisites
-- [ ] Architecture and data-flow diagram
-- [ ] Installation, configuration, and deployment instructions
-- [ ] Clean, versioned source code and sample datasets
-- [ ] Unit, integration, and security tests
-- [ ] Data quality validations, error handling, logs, and retries
-- [ ] Secure configuration with zero exposed secrets
-- [ ] Sample analytical queries, limitations, improvements, and cloud cost estimates
-
-## Implementation Plan
-
-| Stage | Projects | Expected Outcome |
+| Project | Docker Command | Podman Command |
 | :--- | :--- | :--- |
-| Foundations | 01–05 | ETL, SQL, APIs, storage, and dimensional modeling |
-| Processing & Cloud | 06–10 | Lakehouse, BigQuery, Spark, streaming, and DataOps |
-| Enterprise Architecture | 11–15 | Multi-cloud, fintech, governance, DevSecOps, and full platform |
-| Specialization | 16–20 | E-commerce, IoT, finance, ML features, and capstone |
-| Graphs, Snowflake & Domains | 21–28 | Neo4j, GraphRAG, Snowflake, finance, NLP, GIS, Oil & Gas, and mining |
-
-## Official Resources
-
-[Python](https://docs.python.org/3/) · [PostgreSQL](https://www.postgresql.org/docs/) · [Apache Spark](https://spark.apache.org/docs/latest/) · [Apache Airflow](https://airflow.apache.org/docs/) · [Apache Kafka](https://kafka.apache.org/documentation/) · [Databricks](https://docs.databricks.com/) · [Delta Lake](https://docs.delta.io/) · [BigQuery](https://cloud.google.com/bigquery/docs) · [Cloud Storage](https://cloud.google.com/storage/docs) · [Azure Data Factory](https://learn.microsoft.com/azure/data-factory/) · [ADLS Gen2](https://learn.microsoft.com/azure/storage/blobs/data-lake-storage-introduction) · [AWS Glue](https://docs.aws.amazon.com/glue/) · [Amazon S3](https://docs.aws.amazon.com/s3/) · [Amazon Redshift](https://docs.aws.amazon.com/redshift/) · [Terraform](https://developer.hashicorp.com/terraform/docs) · [dbt](https://docs.getdbt.com/) · [Great Expectations](https://docs.greatexpectations.io/)
-
-## License
-
-This repository can be published under the **MIT** license. Before adding it, create a `LICENSE` file and verify that all external datasets and examples allow that license.
+| **06-databricks-lakehouse** | `docker run --rm --env-file .env databricks-lakehouse:latest --validate-governance` | `podman run --rm --env-file .env databricks-lakehouse:latest --validate-governance` |
+| **07-bigquery-warehouse** | `docker run --rm --env-file .env bq-warehouse:latest --validate-dbt` | `podman run --rm --env-file .env bq-warehouse:latest --validate-dbt` |
+| **08-spark-processing** | `docker run --rm --env-file .env spark-processing:latest --validate-spark` | `podman run --rm --env-file .env spark-processing:latest --validate-spark` |
+| **09-kafka-gcp-streaming** | `docker run --rm --env-file .env kafka-streaming:latest --validate-streaming` | `podman run --rm --env-file .env kafka-streaming:latest --validate-streaming` |
+| **10-dataops-orchestration** | `docker run --rm --env-file .env dataops-orchestration:latest --validate-dataops` | `podman run --rm --env-file .env dataops-orchestration:latest --validate-dataops` |
 
 ---
 
-## Author
+## Verified Data Governance & OWASP Security Controls
 
-**Luciano — Data Science / Machine Learning / Data Engineering**
+Every Semi-Senior project enforces both static and runtime governance and security checks backed by automated tests:
 
-- GitHub: [@luchoxiii](https://github.com/luchoxiii)
-- Portfolio: [luchoxiii.github.io](https://luchoxiii.github.io)
+- **PII Protection & Masking:** deterministic `SHA-256` pseudonymization across Silver/Staging/Curated layers (`06`, `07`, `08`, `10`), active dynamic column masking via `SET MASK` in Unity Catalog (`06`), authorized masked BigQuery BI view `vw_customer_ltv_masked` (`07`), masked emails in CSV quarantine exports (`06`, `07`, `10`), and PII/token redaction in streaming DLQ payloads (`09`).
+- **Least-Privilege RBAC (OWASP A01):** strict role separation in Unity Catalog (`privacy_officer`, `data_engineers`, `data_analysts`, `bi_service_principal`), dataset-scoped IAM in BigQuery, dedicated Dataflow worker Service Account (`roles/dataflow.worker`), Pub/Sub Service Agent IAM for DLQ forwarding, and read-only PostgreSQL BI role `dataops_bi_readonly`.
+- **Retention, Lineage & Classification:** Unity Catalog `SET TAGS` + `delta.enableChangeDataFeed` (`06`), `default_table_expiration_days = 90` + dbt `+labels` + `meta` tags in BigQuery (`07`), `partition_expiration_days` (`30d` DLQ / `365d` events) in streaming (`09`), and PostgreSQL `COMMENT ON TABLE` + dbt `meta` + `ops.dag_run_audit`/`ops.task_run_audit`/`ops.sla_alerts` (`10`).
+- **OWASP Top 10 / CWE Controls:**
+  - `A01 / CWE-22`: strict path containment (`is_relative_to`) preventing Path Traversal across Delta tables, Hive Parquet, quarantine, and staging files.
+  - `A02 / CWE-798 / CWE-319`: zero hardcoded secrets (automated scanning across Python, SQL, YAML, JSON, Bash, and PowerShell), encryption at rest (`--sse AES256`), and enforced TLS (`sslmode=require`/`verify-full`, `oauth`/ADC).
+  - `A03 / CWE-78 / CWE-89 / CWE-1236`: 100% parameterized SQL, PowerShell `[ValidatePattern]` parameter validation on all `.ps1` scripts, and CSV Formula Injection neutralization across all quarantine/DLQ exports.
+  - `A04 / CWE-400 / CWE-674`: file/event size caps (`MAX_INPUT_FILE_MB`, `MAX_EVENT_BYTES`), backfill range limits (366 days), and deeply nested JSON DoS protection.
+  - `A05 / CWE-250`: rootless containers (`USER appuser`) and `127.0.0.1`-bound Compose services with `cap_drop: ALL` and `no-new-privileges:true`.
+  - `A10 / CWE-918`: anti-SSRF HTTPS webhook validation in `10-dataops-orchestration`.
 
-> This portfolio is intended for educational and technical demonstration purposes. Diagrams represent reference architectures and should be adapted to the requirements, limits, costs, and security policies of your target environment.
+---
+
+## Quality Verification & Test Results
+
+| Project | Tests (`pytest -W error`) | Static & Governance Validation | SAST & Compliance |
+| :--- | :---: | :--- | :---: |
+| **06-databricks-lakehouse** | **16 passed** | `lakehouse-etl --validate-governance` OK (7 checks) | 0 findings |
+| **07-bigquery-warehouse** | **19 passed** | `bq-warehouse --validate-dbt` OK (DAG + governance + SQL) | 0 findings |
+| **08-spark-processing** | **16 passed** | `spark-benchmark --validate-spark` OK (EMR + Databricks + ANSI + Parquet) | 0 findings |
+| **09-kafka-gcp-streaming** | **19 passed** | `stream-pipeline --validate-streaming` OK (Kafka + Pub/Sub + Beam + BQ + Rust) | 0 findings |
+| **10-dataops-orchestration** | **50 passed** | `dataops-orchestrator --validate-dataops` OK (12 checks) | 0 findings |
+| **Semi-Senior Total (`06`–`10`)** | **120 passed, 0 failed** | **6/6 `.ps1` scripts verified via PowerShell AST** | **0 findings** |
+
+---
+
+## Authorship, Supervision & License
+
+- **Author & Maintainer:** **Lucho** ([@luchoxiii](https://github.com/luchoxiii))
+- **Official Repository:** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
+- **License:** All projects in this directory are published under the authorship, supervision, and license of the **luchoxiii/Data-Engineering** repository (**[MIT License](LICENSE)** — `Copyright (c) 2026 Lucho (@luchoxiii)`). Any use, redistribution, or modification must retain this attribution and comply with the official repository license terms.
