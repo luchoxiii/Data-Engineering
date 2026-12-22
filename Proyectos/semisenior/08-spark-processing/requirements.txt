@@ -1,5 +1,10 @@
+# Dependencias core procesamiento distribuido/local (NumPy + Pandas + PyArrow Parquet) y tests
 numpy>=1.26.0,<3.0.0
 pandas>=2.2.0,<3.0.0
 pyarrow>=16.0.0,<20.0.0
 python-dotenv>=1.0.1,<2.0.0
 pytest>=8.3.0,<10.0.0
+
+# Extras opcionales aceleración Rust/Polars y PySpark real (ver también requirements-spark.txt)
+# polars>=1.0.0,<2.0.0           # pip install -e ".[rust]"
+# pyspark>=3.5.0,<4.0.0          # pip install -e ".[spark]"

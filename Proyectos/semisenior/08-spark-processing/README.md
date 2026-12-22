@@ -25,6 +25,24 @@ flowchart LR
     H --> I["Parquet Snappy Particionado\norder_year=YYYY/order_month=MM/"]
 ```
 
+## Estructura del proyecto
+
+```text
+08-spark-processing/
+├── README.md / README.en.md
+├── .env.example · Containerfile · Containerfile.spark · pyproject.toml
+├── notebooks/               # 01_distributed_spark_benchmark.py
+├── scripts/                 # submit_emr_step.{ps1,sh}, databricks_job.json
+├── src/spark_processing/    # config, data_generator, skew_analysis, parquet_io, local_engine, spark_job, spark_validator, security, pipeline, logger
+└── tests/                   # Skew/salting, equivalencia numérica, Parquet Hive, Polars/Rust y OWASP
+```
+
+## Decisiones arquitectónicas (ADR) y Aceleración Rust/Polars
+
+- **Motores intercambiables (`--engine local|polars|spark`):** permite comparar el baseline no optimizado, la ejecución nativa multi-hilo en **Polars (Rust/Arrow)** + **`portfolio_fast_core`** (salting CRC32 y sanitización `CWE-1236` en Rust) y el job distribuido real en **PySpark 3.5 + OpenJDK 17** (`Containerfile.spark`), verificando **equivalencia numérica exacta** entre motores.
+- **Mitigación explícita de Data Skew:** cuando una clave caliente (`CUST-HOT-0001` = 45%) satura un único executor, combinar **Salting determinístico** + **AQE `skewJoin`** + **Broadcast Join** de dimensiones pequeñas reduce el `skew_ratio` de ~4.3× a ~1.1× y evita *Out-Of-Memory* en shuffles.
+- **Escritura columnar Parquet Snappy particionada (`parquet_io.py`):** habilita *partition pruning* por `order_year`/`order_month` en Amazon Athena, Spark SQL, Databricks y BigQuery.
+
 ## Decisiones de optimización evaluadas
 
 | Dimensión | Ruta No Optimizada | Ruta Optimizada | Impacto técnico |

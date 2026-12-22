@@ -205,33 +205,37 @@ def _clean_orders_csv(
         if not quarantine_df.empty:
             q_reasons: list[str] = []
             for rec in quarantine_df.to_dict("records"):
+                def _s(key: str) -> str:
+                    val = rec.get(key)
+                    return "" if val is None or (isinstance(val, float) and math.isnan(val)) else str(val).strip()
+
                 r: list[str] = []
-                if not str(rec.get("order_id", "")).strip():
+                if not _s("order_id"):
                     r.append("missing_order_id")
-                if pd.isna(pd.to_datetime(str(rec.get("order_date", "")).strip(), format="%Y-%m-%d", errors="coerce")):
+                if pd.isna(pd.to_datetime(_s("order_date"), format="%Y-%m-%d", errors="coerce")):
                     r.append("invalid_order_date")
                 try:
-                    qv = float(str(rec.get("quantity", "")).strip())
+                    qv = float(_s("quantity"))
                     if not math.isfinite(qv) or qv <= 0 or qv % 1 != 0:
                         r.append("invalid_quantity")
                 except ValueError:
                     r.append("invalid_quantity")
                 try:
-                    pv = float(str(rec.get("unit_price", "")).strip())
+                    pv = float(_s("unit_price"))
                     if not math.isfinite(pv) or pv <= 0:
                         r.append("invalid_unit_price")
                 except ValueError:
                     r.append("invalid_unit_price")
                 try:
-                    dv_raw = str(rec.get("discount_pct", "")).strip()
+                    dv_raw = _s("discount_pct")
                     dv = 0.0 if dv_raw == "" else float(dv_raw)
                     if not math.isfinite(dv) or dv < 0.0 or dv > 100.0:
                         r.append("invalid_discount_pct")
                 except ValueError:
                     r.append("invalid_discount_pct")
-                if str(rec.get("channel", "")).strip().lower() not in VALID_CHANNELS:
+                if _s("channel").lower() not in VALID_CHANNELS:
                     r.append("invalid_channel")
-                if str(rec.get("status", "")).strip().lower() not in VALID_STATUSES:
+                if _s("status").lower() not in VALID_STATUSES:
                     r.append("invalid_status")
                 q_reasons.append("; ".join(r) or "failed_spark_quality_gate")
             quarantine_df["rejection_reason"] = q_reasons
@@ -348,9 +352,9 @@ def _read_web_events_jsonl(jsonl_path: Path, max_mb: int) -> pd.DataFrame:
                 .with_columns(_pl.col("order_id").str.strip_chars().str.to_uppercase())
             )
             return ev_pl.to_pandas()
-        except Exception:
+        except (OSError, ValueError, RuntimeError) as exc:
             # Fallback al parser estricto línea por línea para reportar CWE-674 / JSON inválido
-            pass
+            logger.debug("Polars read_ndjson fallback a parser estricto: %s", type(exc).__name__)
     records: list[dict[str, Any]] = []
     with jsonl_path.open("r", encoding="utf-8") as fh:
         for line in fh:
@@ -364,13 +368,16 @@ def _read_web_events_jsonl(jsonl_path: Path, max_mb: int) -> pd.DataFrame:
             if not isinstance(item, dict):
                 continue
             lat = item.get("latency_ms")
-            if isinstance(lat, (int, float)) and math.isfinite(float(lat)):
+            raw_oid = item.get("order_id")
+            raw_evt = item.get("event_type")
+            raw_dev = item.get("device")
+            if not isinstance(lat, bool) and isinstance(lat, (int, float)) and math.isfinite(float(lat)):
                 records.append(
                     {
-                        "order_id": str(item.get("order_id", "")).strip().upper(),
-                        "event_type": str(item.get("event_type", "")),
+                        "order_id": "" if raw_oid is None else str(raw_oid).strip().upper(),
+                        "event_type": "" if raw_evt is None else str(raw_evt),
                         "latency_ms": float(lat),
-                        "device": str(item.get("device", "")),
+                        "device": "" if raw_dev is None else str(raw_dev),
                     }
                 )
     return pd.DataFrame(records)

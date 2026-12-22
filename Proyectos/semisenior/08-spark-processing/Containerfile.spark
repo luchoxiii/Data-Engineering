@@ -18,14 +18,15 @@ RUN apt-get update && \
     groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser
 
-COPY pyproject.toml requirements.txt requirements-spark.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-spark.txt
+COPY pyproject.toml requirements.txt requirements-spark.txt README.md ./
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=77.0.0" wheel && \
+    pip install --no-cache-dir -r requirements.txt -r requirements-spark.txt
 
 COPY src ./src
 COPY notebooks ./notebooks
 COPY scripts ./scripts
 
-RUN pip install --no-cache-dir --no-deps . && \
+RUN pip install --no-cache-dir --no-deps --no-build-isolation . && \
     mkdir -p /app/data/generated /app/data/output_parquet /app/data/quarantine && \
     chown -R appuser:appuser /app
 

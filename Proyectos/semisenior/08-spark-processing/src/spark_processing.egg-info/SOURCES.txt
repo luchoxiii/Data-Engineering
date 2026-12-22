@@ -5,6 +5,7 @@ src/spark_processing/config.py
 src/spark_processing/data_generator.py
 src/spark_processing/local_engine.py
 src/spark_processing/logger.py
+src/spark_processing/parquet_io.py
 src/spark_processing/pipeline.py
 src/spark_processing/security.py
 src/spark_processing/skew_analysis.py

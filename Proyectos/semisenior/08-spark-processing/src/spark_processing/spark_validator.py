@@ -37,6 +37,8 @@ def validate_spark_artifacts(project_root: Path) -> SparkValidationReport:
         job_src = spark_job.read_text(encoding="utf-8")
         if "inferSchema" in job_src and "True" in job_src and 'inferSchema", True' in job_src:
             errors.append("spark_job.py no debe usar inferSchema=True en producción (usar StructType).")
+        if "try_to_date(" in job_src:
+            errors.append("spark_job.py no debe usar try_to_date() (inexistente en Spark 3.5 OSS; usar try_cast(... as date)).")
         for token, label in (
             ("StructType", "explicit_struct_schemas"),
             ("F.broadcast", "broadcast_join_optimization"),
@@ -63,7 +65,9 @@ def validate_spark_artifacts(project_root: Path) -> SparkValidationReport:
         errors.append("Falta notebooks/01_distributed_spark_benchmark.py")
     else:
         nb_src = notebook.read_text(encoding="utf-8")
-        if "explain" not in nb_src or "broadcast" not in nb_src or "StructType" not in nb_src or "try_cast" not in nb_src:
+        if "try_to_date(" in nb_src:
+            errors.append("Notebook PySpark no debe usar try_to_date() (inexistente en Spark 3.5 OSS; usar try_cast(... as date)).")
+        elif "explain" not in nb_src or "broadcast" not in nb_src or "StructType" not in nb_src or "try_cast" not in nb_src:
             errors.append(
                 "Notebook PySpark debe incluir StructType explícito, try_cast (ANSI Mode), inspección .explain y broadcast join."
             )

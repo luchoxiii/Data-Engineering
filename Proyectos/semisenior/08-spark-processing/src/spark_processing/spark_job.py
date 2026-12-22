@@ -14,6 +14,9 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
+import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -33,6 +36,51 @@ else:  # pragma: no cover - ejecución directa vía spark-submit en EMR / Datapr
     logger = logging.getLogger("spark_job_standalone")
 
 VALID_CODECS = frozenset({"snappy", "zstd", "gzip"})
+VALID_CHANNELS = ("web", "mobile", "marketplace", "store")
+JAVA_VERSION_RE = re.compile(r'version\s+"(\d+)(?:\.(\d+))?')
+
+
+def _parse_java_major(version_output: str) -> int | None:
+    """Extrae la versión mayor de JDK (soporta formato clásico 1.8 y moderno 11/17/21)."""
+    match = JAVA_VERSION_RE.search(version_output)
+    if not match:
+        return None
+    major = int(match.group(1))
+    if major == 1 and match.group(2):
+        return int(match.group(2))
+    return major
+
+
+def _preflight_spark_runtime(*, local_mode: bool) -> None:
+    """Valida JDK>=11 y advierte sobre HADOOP_HOME en Windows antes de levantar la JVM de PySpark."""
+    java_bin = shutil.which("java")
+    if not java_bin and os.environ.get("JAVA_HOME"):
+        cand = Path(os.environ["JAVA_HOME"]) / "bin" / ("java.exe" if os.name == "nt" else "java")
+        if cand.exists():
+            java_bin = str(cand)
+    if not java_bin:
+        raise RuntimeError(
+            "No se encontró Java (JDK 11/17) en PATH ni en JAVA_HOME. "
+            "PySpark 3.5+ requiere JDK 11 o 17, o ejecutá vía `Containerfile.spark` (Docker/Podman)."
+        )
+    try:
+        proc = subprocess.run([java_bin, "-version"], capture_output=True, text=True, timeout=10)
+        ver_text = f"{proc.stdout}\n{proc.stderr}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"No se pudo consultar la versión de Java ('{java_bin}'): {exc}") from exc
+
+    major = _parse_java_major(ver_text)
+    if major is not None and major < 11:
+        raise RuntimeError(
+            f"Se detectó Java {major}, pero PySpark 3.5+ requiere JDK 11 o JDK 17 (ideal: Temurin 17). "
+            "Actualizá JAVA_HOME a JDK 17, usá `Containerfile.spark` (Docker/Podman) o corré `--engine local`."
+        )
+    if local_mode and os.name == "nt" and not os.environ.get("HADOOP_HOME"):
+        logger.warning(
+            "Windows detectado sin HADOOP_HOME (winutils.exe/hadoop.dll): la escritura Parquet local en "
+            "PySpark puede fallar con NativeIO$Windows.access0. Recomendado: usar `Containerfile.spark` "
+            "en Docker/Podman o configurar HADOOP_HOME."
+        )
 
 
 def _build_spark_schemas() -> tuple[Any, Any, Any, Any]:
@@ -115,6 +163,8 @@ def _execute_spark_pipeline(
             "Instalá `pip install -e .[spark]` o usá `Containerfile.spark` (Podman/Docker)."
         ) from exc
 
+    _preflight_spark_runtime(local_mode=local_mode or not _is_cloud_uri(orders_path))
+
     # Evita crash en Windows/contenedores donde `python3` no coincide con el venv actual
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
     os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
@@ -125,6 +175,7 @@ def _execute_spark_pipeline(
         .config("spark.sql.adaptive.skewJoin.enabled", "true")
         .config("spark.sql.adaptive.coalescePartitions.enabled", "true")
         .config("spark.sql.ansi.enabled", "true")
+        .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
         .config("spark.sql.shuffle.partitions", str(num_partitions))
         .config("spark.sql.parquet.compression.codec", codec)
@@ -141,7 +192,11 @@ def _execute_spark_pipeline(
             .config("spark.ui.enabled", "false")
             .config(
                 "spark.driver.extraJavaOptions",
-                "-XX:+IgnoreUnrecognizedVMOptions --add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+                "-XX:+IgnoreUnrecognizedVMOptions "
+                "--add-opens=java.base/java.nio=ALL-UNNAMED "
+                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED "
+                "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED "
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
             )
         )
 
@@ -175,7 +230,13 @@ def _execute_spark_pipeline(
             .withColumn("store_id", F.upper(F.trim(F.col("store_id").cast("string"))))
             .withColumn("channel", F.lower(F.trim(F.col("channel").cast("string"))))
             .withColumn("status", F.lower(F.trim(F.col("status").cast("string"))))
-            .withColumn("order_date_parsed", F.expr("try_to_date(trim(cast(order_date as string)), 'yyyy-MM-dd')"))
+            .withColumn(
+                "order_date_parsed",
+                F.when(
+                    F.trim(F.col("order_date").cast("string")).rlike(r"^\d{4}-\d{2}-\d{2}$"),
+                    F.expr("try_cast(trim(cast(order_date as string)) as date)"),
+                ),
+            )
             .withColumn("quantity", F.expr("try_cast(trim(cast(quantity as string)) as int)"))
             .withColumn("unit_price", F.expr("try_cast(trim(cast(unit_price as string)) as double)"))
             .withColumn(
@@ -206,7 +267,8 @@ def _execute_spark_pipeline(
                     | ~F.col("discount_pct").between(0.0, 100.0),
                     F.lit("invalid_discount_pct"),
                 ),
-                F.when(~F.col("status").isin("completed", "cancelled"), F.lit("invalid_status")),
+                F.when(F.col("channel").isNull() | ~F.col("channel").isin(*VALID_CHANNELS), F.lit("invalid_channel")),
+                F.when(F.col("status").isNull() | ~F.col("status").isin("completed", "cancelled"), F.lit("invalid_status")),
             )
         )
         # Persistir una sola vez evita re-escanear y re-parsear el archivo origen múltiples veces
@@ -268,8 +330,11 @@ def _execute_spark_pipeline(
         # 2. Pipeline optimizado: predicate pushdown + early aggregation + F.broadcast + Window functions
         t_opt_0 = time.perf_counter()
         ev_agg = (
-            web_events.filter(
-                F.col("latency_ms").isNotNull()
+            web_events.withColumn("order_id", F.upper(F.trim(F.col("order_id").cast("string"))))
+            .filter(
+                F.col("order_id").isNotNull()
+                & (F.col("order_id") != "")
+                & F.col("latency_ms").isNotNull()
                 & ~F.isnan("latency_ms")
                 & ~F.col("latency_ms").isin(pos_inf, neg_inf)
                 & (F.col("latency_ms") >= 0)

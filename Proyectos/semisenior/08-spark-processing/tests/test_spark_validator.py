@@ -44,3 +44,40 @@ def test_spark_validator_detects_leaked_aws_key_in_notebook(tmp_path: Path) -> N
     report = validate_spark_artifacts(tmp_path)
     assert not report.is_valid
     assert any("OWASP A02" in e for e in report.errors)
+
+
+def test_spark_validator_blocks_databricks_only_try_to_date(tmp_path: Path) -> None:
+    shutil.copytree(PROJECT_ROOT / "src", tmp_path / "src")
+    shutil.copytree(PROJECT_ROOT / "notebooks", tmp_path / "notebooks")
+    shutil.copytree(PROJECT_ROOT / "scripts", tmp_path / "scripts")
+
+    job = tmp_path / "src" / "spark_processing" / "spark_job.py"
+    job.write_text(job.read_text(encoding="utf-8") + '\n# bad = F.expr("try_to_date(x, \'yyyy-MM-dd\')")\n', encoding="utf-8")
+    report = validate_spark_artifacts(tmp_path)
+    assert not report.is_valid
+    assert any("try_to_date" in e for e in report.errors)
+
+
+def test_java_version_parser_and_preflight_blocks_java8(monkeypatch) -> None:
+    import subprocess
+    import pytest
+    from spark_processing.spark_job import _parse_java_major, _preflight_spark_runtime
+
+    assert _parse_java_major('java version "1.8.0_513"') == 8
+    assert _parse_java_major('openjdk version "17.0.12" 2024-07-16') == 17
+    assert _parse_java_major('openjdk version "21.0.3"') == 21
+    assert _parse_java_major("unknown output") is None
+
+    monkeypatch.setattr("spark_processing.spark_job.shutil.which", lambda _name: "/usr/bin/java")
+    monkeypatch.setattr(
+        "spark_processing.spark_job.subprocess.run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="", stderr='java version "1.8.0_513"'),
+    )
+    with pytest.raises(RuntimeError, match="JDK 11 o JDK 17"):
+        _preflight_spark_runtime(local_mode=True)
+
+    monkeypatch.setattr(
+        "spark_processing.spark_job.subprocess.run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="", stderr='openjdk version "17.0.12"'),
+    )
+    _preflight_spark_runtime(local_mode=True)

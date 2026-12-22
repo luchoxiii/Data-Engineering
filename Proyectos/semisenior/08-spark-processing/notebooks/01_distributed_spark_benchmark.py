@@ -11,6 +11,7 @@
 import os
 import time
 import uuid
+from pyspark import StorageLevel
 from pyspark.sql import Window, functions as F
 from pyspark.sql.types import DoubleType, StringType, StructField, StructType
 
@@ -35,6 +36,7 @@ RUN_ID = str(uuid.uuid4())
 spark.conf.set("spark.sql.adaptive.enabled", "true")
 spark.conf.set("spark.sql.adaptive.skewJoin.enabled", "true")
 spark.conf.set("spark.sql.ansi.enabled", "true")
+spark.conf.set("spark.sql.session.timeZone", "UTC")
 spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
 spark.conf.set("spark.sql.parquet.compression.codec", "snappy")
 
@@ -85,24 +87,48 @@ t0 = time.perf_counter()
 parsed = (
     orders.withColumn("order_id", F.upper(F.trim("order_id")))
     .withColumn("customer_id", F.upper(F.trim("customer_id")))
+    .withColumn("channel", F.lower(F.trim("channel")))
     .withColumn("status", F.lower(F.trim("status")))
-    .withColumn("order_date_parsed", F.expr("try_to_date(trim(order_date), 'yyyy-MM-dd')"))
+    .withColumn(
+        "order_date_parsed",
+        F.when(
+            F.trim(F.col("order_date")).rlike(r"^\d{4}-\d{2}-\d{2}$"),
+            F.expr("try_cast(trim(order_date) as date)"),
+        ),
+    )
     .withColumn("qty_int", F.expr("try_cast(trim(quantity) as int)"))
     .withColumn("price_dbl", F.expr("try_cast(trim(unit_price) as double)"))
     .withColumn("disc_dbl", F.expr("try_cast(coalesce(nullif(trim(discount_pct), ''), '0') as double)"))
 )
 
+pos_inf, neg_inf = float("inf"), float("-inf")
 reasons = F.array_compact(
     F.array(
         F.when(F.col("order_id").isNull() | (F.col("order_id") == ""), F.lit("missing_order_id")),
         F.when(F.col("order_date_parsed").isNull(), F.lit("invalid_order_date")),
         F.when(F.col("qty_int").isNull() | (F.col("qty_int") <= 0), F.lit("invalid_quantity")),
-        F.when(F.col("price_dbl").isNull() | F.isnan("price_dbl") | (F.col("price_dbl") <= 0), F.lit("invalid_unit_price")),
-        F.when(F.col("disc_dbl").isNull() | F.isnan("disc_dbl") | ~F.col("disc_dbl").between(0.0, 100.0), F.lit("invalid_discount_pct")),
-        F.when(~F.col("status").isin("completed", "cancelled"), F.lit("invalid_status")),
+        F.when(
+            F.col("price_dbl").isNull()
+            | F.isnan("price_dbl")
+            | F.col("price_dbl").isin(pos_inf, neg_inf)
+            | (F.col("price_dbl") <= 0),
+            F.lit("invalid_unit_price"),
+        ),
+        F.when(
+            F.col("disc_dbl").isNull()
+            | F.isnan("disc_dbl")
+            | F.col("disc_dbl").isin(pos_inf, neg_inf)
+            | ~F.col("disc_dbl").between(0.0, 100.0),
+            F.lit("invalid_discount_pct"),
+        ),
+        F.when(
+            F.col("channel").isNull() | ~F.col("channel").isin("web", "mobile", "marketplace", "store"),
+            F.lit("invalid_channel"),
+        ),
+        F.when(F.col("status").isNull() | ~F.col("status").isin("completed", "cancelled"), F.lit("invalid_status")),
     )
 )
-evaluated = parsed.withColumn("rejection_reason", F.concat_ws("; ", reasons))
+evaluated = parsed.withColumn("rejection_reason", F.concat_ws("; ", reasons)).persist(StorageLevel.MEMORY_AND_DISK)
 
 quarantine_df = evaluated.filter(F.col("rejection_reason") != "").select(
     "order_id",
@@ -121,8 +147,18 @@ clean_orders = (
     .withColumn("customer_id_sha256", F.sha2(F.col("customer_id"), 256))
 )
 
-ev_agg = events.filter(F.col("latency_ms").isNotNull() & ~F.isnan("latency_ms")).groupBy("order_id").agg(
-    F.round(F.avg("latency_ms"), 2).alias("avg_event_latency_ms")
+ev_agg = (
+    events.withColumn("order_id", F.upper(F.trim("order_id")))
+    .filter(
+        F.col("order_id").isNotNull()
+        & (F.col("order_id") != "")
+        & F.col("latency_ms").isNotNull()
+        & ~F.isnan("latency_ms")
+        & ~F.col("latency_ms").isin(pos_inf, neg_inf)
+        & (F.col("latency_ms") >= 0)
+    )
+    .groupBy("order_id")
+    .agg(F.round(F.avg("latency_ms"), 2).alias("avg_event_latency_ms"))
 )
 enriched = (
     clean_orders.join(F.broadcast(products.select("product_id", "category", "unit_cost")), "product_id")
@@ -146,4 +182,5 @@ result.explain(mode="formatted")
     .partitionBy("order_year", "order_month")
     .parquet(OUTPUT_BASE)
 )
+evaluated.unpersist()
 print(f"Optimized Spark job completed in {(time.perf_counter() - t0) * 1000:.1f} ms | run_id={RUN_ID}")
