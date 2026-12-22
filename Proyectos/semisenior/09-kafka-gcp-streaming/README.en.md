@@ -23,6 +23,28 @@ flowchart LR
     C -->|"SLA Error Rate / Late Spike"| G["Alerts Topic (retail.orders.alerts)"]
 ```
 
+## Project Structure
+
+```text
+09-kafka-gcp-streaming/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── schemas/                 # order_event_v1.schema.json (additionalProperties: false)
+├── scripts/                 # setup_gcp_streaming.{ps1,sh}, cleanup_gcp_streaming.{ps1,sh}
+├── sql/                     # 01_bigquery_streaming_schema.sql, 02_realtime_monitoring_queries.sql
+├── src/streaming_pipeline/  # config, schema, broker, producer, consumer, dataflow_pipeline, security, stream_validator, pipeline, logger
+└── tests/                   # E2E streaming, DLQ, event-time windows, Kafka/GCP & OWASP suite
+```
+
+## Architectural Decisions (ADR) & Rust Acceleration
+
+| Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Kappa Event-Time Architecture (Watermark + Allowed Lateness)** | Processing-time micro-batches without watermark | Handles out-of-order events accurately (`ALLOWED_LATENESS_SECONDS=120`), updating 60s tumbling windows reliably. |
+| **Strict JSON Schema v1.0 + Dead-Letter Queue (`retail.orders.dlq`)** | Halting partition consumption on poison pills | Isolates malformed/oversized/too-late payloads without blocking healthy stream throughput. |
+| **Idempotent Sink Deduplication (`event_id`) + BigQuery `QUALIFY`** | Assuming end-to-end exactly-once without keys | Safely absorbs at-least-once Kafka/Pub/Sub deliveries with zero analytical duplicates. |
+| **Rust `portfolio_fast_core` CRC32 Partitioning & `CWE-1236`** | Pure-Python hot loop | Cuts per-event serialization/partitioning latency (`p50`/`p95`/`p99`) with transparent pure-Python fallback. |
+
 ## Failure, Duplicate & Late-Event Handling
 
 - **Schema & poison-pill failures:** oversized payloads (`> MAX_EVENT_BYTES`), malformed JSON, unknown fields (`additionalProperties: false`), non-finite/negative amounts, or invalid timestamps are routed immediately to `retail.orders.dlq`, `dlq_events`, and a deduplicated, CSV-sanitized quarantine file (`CWE-1236`) without blocking partition progress.

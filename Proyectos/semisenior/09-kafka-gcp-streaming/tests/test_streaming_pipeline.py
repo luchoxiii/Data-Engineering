@@ -411,3 +411,151 @@ def test_rust_and_python_fallback_parity_and_kafka_delivery_error(
     with pytest.raises(RuntimeError, match="errores de entrega"):
         kbroker.flush()
     kbroker.close()
+
+
+def test_kafka_rebalance_backpressure_post_commit_sasl_and_late_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+    from streaming_pipeline.security import dumps_json_bytes
+
+    events_queue: list[tuple[str, bytes, bytes]] = []
+    commit_calls = {"n": 0}
+    buffer_failed_once = {"done": False}
+    consume_calls = {"n": 0}
+
+    class _FakeMsg:
+        def __init__(self, topic: str, key: bytes, val: bytes, offset: int) -> None:
+            self._t, self._k, self._v, self._o = topic, key, val, offset
+
+        def error(self):
+            return None
+
+        def topic(self) -> str:
+            return self._t
+
+        def partition(self) -> int:
+            return 0
+
+        def offset(self) -> int:
+            return self._o
+
+        def key(self) -> bytes:
+            return self._k
+
+        def value(self) -> bytes:
+            return self._v
+
+    class _FakeProducer:
+        def __init__(self, _conf: dict) -> None:
+            pass
+
+        def list_topics(self, timeout: float = 5.0):
+            return {"topics": {}}
+
+        def produce(self, topic: str, key: bytes, value: bytes, on_delivery=None) -> None:
+            if not buffer_failed_once["done"]:
+                buffer_failed_once["done"] = True
+                raise BufferError("Local: Queue full")
+            events_queue.append((topic, key, value))
+            if on_delivery is not None:
+                on_delivery(None, None)
+
+        def poll(self, timeout: float = 0) -> None:
+            return None
+
+        def flush(self, timeout: float = 10.0) -> int:
+            return 0
+
+    class _RebalancingConsumer:
+        def __init__(self, _conf: dict) -> None:
+            self._draining = False
+
+        def subscribe(self, _topics: list[str]) -> None:
+            return None
+
+        def assignment(self) -> list[int]:
+            return [] if consume_calls["n"] < 2 else [0]
+
+        def consume(self, num_messages: int = 100, timeout: float = 1.0):
+            consume_calls["n"] += 1
+            # Simula 1er poll vacío durante rebalance del consumer group
+            if consume_calls["n"] == 1:
+                return []
+            if self._draining:
+                return []
+            self._draining = True
+            return [_FakeMsg(t, k, v, idx) for idx, (t, k, v) in enumerate(events_queue)]
+
+        def commit(self, asynchronous: bool = False) -> None:
+            commit_calls["n"] += 1
+
+        def close(self) -> None:
+            return None
+
+    fake_ck = types.ModuleType("confluent_kafka")
+    fake_ck.Producer = _FakeProducer  # type: ignore[attr-defined]
+    fake_ck.Consumer = _RebalancingConsumer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "confluent_kafka", fake_ck)
+
+    # 1. SASL_SSL sin credenciales debe fallar rápido
+    with pytest.raises(ValueError, match="KAFKA_SASL_MECHANISM"):
+        build_broker(
+            "kafka",
+            4,
+            "127.0.0.1:9092",
+            "demo-streaming-gcp-09",
+            kafka_security_protocol="SASL_SSL",
+        )
+
+    # 2. BufferError en publish + rebalance vacío inicial + commit post-sink + duplicado tardío NO va a DLQ
+    from dataclasses import replace as dc_replace
+
+    cfg = dc_replace(_make_cfg(tmp_path, broker_mode="kafka", sink_mode="sqlite"), allowed_lateness_seconds=60)
+    kbroker = build_broker("kafka", 4, "127.0.0.1:9092", "demo-streaming-gcp-09", poll_timeout_seconds=0.05)
+    ev1 = dumps_json_bytes(
+        {
+            "event_id": "EVT-KFK-0001",
+            "event_type": "order_created",
+            "order_id": "ORD-KFK-1",
+            "customer_id": "CUST-KFK-1",
+            "store_id": "STR-001",
+            "region": "LATAM_SOUTH",
+            "currency": "USD",
+            "amount": 50.0,
+            "event_ts": "2025-03-01T12:00:00Z",
+            "schema_version": "1.0",
+        }
+    )
+    ev2 = dumps_json_bytes(
+        {
+            "event_id": "EVT-KFK-0002",
+            "event_type": "order_created",
+            "order_id": "ORD-KFK-2",
+            "customer_id": "CUST-KFK-2",
+            "store_id": "STR-001",
+            "region": "LATAM_SOUTH",
+            "currency": "USD",
+            "amount": 75.0,
+            "event_ts": "2025-03-01T12:10:00Z",  # Avanza watermark +600s (> allowed_lateness=60s)
+            "schema_version": "1.0",
+        }
+    )
+    kbroker.publish(cfg.main_topic, "STR-001", ev1)
+    kbroker.publish(cfg.main_topic, "STR-001", ev2)
+    # Replay tardío del duplicado ev1 (lag=600s > 60s): debe contarse como duplicado, NO como DLQ/late_dropped
+    kbroker.publish(cfg.main_topic, "STR-001", ev1)
+    kbroker.flush()
+
+    assert commit_calls["n"] == 0
+    rep = consume_and_process_stream(kbroker, cfg)
+    kbroker.flush()
+    kbroker.close()
+
+    assert rep.events_processed_unique == 2
+    assert rep.duplicates_skipped == 1
+    assert rep.late_events_dropped == 0
+    assert rep.dlq_routed == 0
+    assert commit_calls["n"] == 1
+    assert consume_calls["n"] >= 2

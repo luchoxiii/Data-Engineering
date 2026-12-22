@@ -27,6 +27,7 @@ class BrokerMessage:
 class StreamBroker(Protocol):
     def publish(self, topic: str, partition_key: str, payload: bytes) -> BrokerMessage: ...
     def poll(self, topic: str, max_messages: int = 100) -> list[BrokerMessage]: ...
+    def commit(self) -> None: ...
     def topic_count(self, topic: str) -> int: ...
     def flush(self, timeout_seconds: float = 10.0) -> None: ...
     def close(self) -> None: ...
@@ -93,6 +94,9 @@ class InMemoryPartitionedBroker:
         self._ensure_topic(topic)
         return [len(part) for part in self._topics[topic]]
 
+    def commit(self) -> None:
+        return None
+
     def flush(self, timeout_seconds: float = 10.0) -> None:
         return None
 
@@ -125,16 +129,24 @@ class KafkaStreamBroker:
 
         self._ck = confluent_kafka
         self._poll_timeout = poll_timeout_seconds
+        self._connect_timeout_sec = max(connect_timeout_ms / 1000.0, 2.0)
         self._published_counts: dict[str, int] = {}
         self._delivery_errors: list[str] = []
         self._subscribed_topic: str | None = None
+        self._rebalance_completed: bool = False
+        self._pending_commit: bool = False
 
         base_conf: dict[str, Any] = {
             "bootstrap.servers": bootstrap_servers,
             "security.protocol": security_protocol,
             "socket.timeout.ms": connect_timeout_ms,
         }
-        if security_protocol in {"SASL_SSL", "SASL_PLAINTEXT"} and sasl_mechanism:
+        if security_protocol in {"SASL_SSL", "SASL_PLAINTEXT"}:
+            if not sasl_mechanism or not sasl_username or not sasl_password:
+                raise ValueError(
+                    f"KAFKA_SECURITY_PROTOCOL='{security_protocol}' requiere definir "
+                    "KAFKA_SASL_MECHANISM, KAFKA_SASL_USERNAME y KAFKA_SASL_PASSWORD."
+                )
             base_conf["sasl.mechanisms"] = sasl_mechanism
             base_conf["sasl.username"] = sasl_username
             base_conf["sasl.password"] = sasl_password
@@ -175,10 +187,17 @@ class KafkaStreamBroker:
 
     def publish(self, topic: str, partition_key: str, payload: bytes) -> BrokerMessage:
         key_bytes = partition_key.encode("utf-8")
-        try:
-            self._producer.produce(topic=topic, key=key_bytes, value=payload, on_delivery=self._on_delivery)
-        except TypeError:
-            self._producer.produce(topic=topic, key=key_bytes, value=payload)
+        for attempt in range(5):
+            try:
+                try:
+                    self._producer.produce(topic=topic, key=key_bytes, value=payload, on_delivery=self._on_delivery)
+                except TypeError:
+                    self._producer.produce(topic=topic, key=key_bytes, value=payload)
+                break
+            except BufferError:
+                self._producer.poll(0.2)
+                if attempt == 4:
+                    raise RuntimeError(f"Kafka producer buffer lleno al publicar en '{topic}' tras 5 reintentos.")
         self._producer.poll(0)
         cnt = self._published_counts.get(topic, 0) + 1
         self._published_counts[topic] = cnt
@@ -195,29 +214,44 @@ class KafkaStreamBroker:
         if self._subscribed_topic != topic:
             self._consumer.subscribe([topic])
             self._subscribed_topic = topic
+            self._rebalance_completed = False
 
-        raw_msgs = self._consumer.consume(num_messages=max_messages, timeout=self._poll_timeout)
+        # Espera rebalance inicial del consumer group para no salir con 0 mensajes en la primera lectura
+        max_attempts = 1 if self._rebalance_completed else max(2, int(self._connect_timeout_sec / max(self._poll_timeout, 0.25)))
         out: list[BrokerMessage] = []
-        for m in raw_msgs or []:
-            if m is None or m.error() is not None:
-                continue
-            key_raw = m.key()
-            pkey = key_raw.decode("utf-8", errors="replace") if isinstance(key_raw, (bytes, bytearray)) else str(key_raw or "")
-            val = m.value()
-            payload = bytes(val) if isinstance(val, (bytes, bytearray)) else b""
-            out.append(
-                BrokerMessage(
-                    topic=m.topic() or topic,
-                    partition=int(m.partition()),
-                    offset=int(m.offset()),
-                    partition_key=pkey,
-                    payload=payload,
-                    produced_monotonic_ns=time.perf_counter_ns(),
+        for _ in range(max_attempts):
+            raw_msgs = self._consumer.consume(num_messages=max_messages, timeout=self._poll_timeout)
+            for m in raw_msgs or []:
+                if m is None or m.error() is not None:
+                    continue
+                key_raw = m.key()
+                pkey = key_raw.decode("utf-8", errors="replace") if isinstance(key_raw, (bytes, bytearray)) else str(key_raw or "")
+                val = m.value()
+                payload = bytes(val) if isinstance(val, (bytes, bytearray)) else b""
+                out.append(
+                    BrokerMessage(
+                        topic=m.topic() or topic,
+                        partition=int(m.partition()),
+                        offset=int(m.offset()),
+                        partition_key=pkey,
+                        payload=payload,
+                        produced_monotonic_ns=time.perf_counter_ns(),
+                    )
                 )
-            )
-        if out:
-            self._consumer.commit(asynchronous=False)
+            if out:
+                self._rebalance_completed = True
+                self._pending_commit = True
+                break
+            assignment_fn = getattr(self._consumer, "assignment", None)
+            if callable(assignment_fn) and assignment_fn():
+                self._rebalance_completed = True
+                break
         return out
+
+    def commit(self) -> None:
+        if self._pending_commit:
+            self._consumer.commit(asynchronous=False)
+            self._pending_commit = False
 
     def topic_count(self, topic: str) -> int:
         return self._published_counts.get(topic, 0)
@@ -309,6 +343,9 @@ class PubSubStreamBroker:
 
     def topic_count(self, topic: str) -> int:
         return self._published_counts.get(topic, 0)
+
+    def commit(self) -> None:
+        return None
 
     def flush(self, timeout_seconds: float = 10.0) -> None:
         return None

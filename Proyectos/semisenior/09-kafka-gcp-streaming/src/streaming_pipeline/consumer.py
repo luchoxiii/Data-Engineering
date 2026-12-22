@@ -239,6 +239,11 @@ def _consume_to_bigquery(
                 latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
                 continue
 
+            if event.event_id in seen_event_ids:
+                duplicates_skipped += 1
+                latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
+                continue
+
             is_late = 0
             part_wm = partition_max_ts.get(msg.partition)
             if part_wm is None or event.event_ts > part_wm:
@@ -249,16 +254,25 @@ def _consume_to_bigquery(
                     late_dropped += 1
                     dlq_routed += 1
                     reason = f"late_event_beyond_watermark ({lag:.1f}s > {config.allowed_lateness_seconds}s)"
+                    broker.publish(
+                        config.active_dlq_topic,
+                        event.store_id,
+                        dumps_json_bytes({"event_id": event.event_id, "error_reason": reason}),
+                    )
                     dlq_bq_rows.append({"error_reason": reason, "raw_payload": event.event_id, "failed_utc": now_utc})
+                    dlq_export_rows.append(
+                        {
+                            "run_id": run_id,
+                            "partition_id": str(msg.partition),
+                            "offset_id": str(msg.offset),
+                            "error_reason": reason,
+                            "raw_payload": event.event_id,
+                        }
+                    )
                     latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
                     continue
                 elif lag >= config.window_size_seconds:
                     is_late = 1
-
-            if event.event_id in seen_event_ids:
-                duplicates_skipped += 1
-                latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
-                continue
 
             seen_event_ids.add(event.event_id)
             processed_unique += 1
@@ -296,6 +310,7 @@ def _consume_to_bigquery(
             errs = bq_client.insert_rows_json(dlq_tbl, dlq_bq_rows)
             if errs:
                 logger.warning("Errores parciales insertando DLQ en BigQuery: %s", errs[:3])
+        broker.commit()
 
     if window_agg:
         emitted_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -343,7 +358,7 @@ def _consume_to_bigquery(
             max_ms=round(max(sorted_lat), 3) if sorted_lat else 0.0,
         ),
         partition_distribution=(
-            broker.partition_distribution(config.main_topic)
+            broker.partition_distribution(config.active_main_topic)
             if isinstance(broker, InMemoryPartitionedBroker)
             else []
         ),
@@ -384,6 +399,9 @@ def consume_and_process_stream(
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA busy_timeout = 10000;")
         conn.executescript(SQLITE_SINK_SCHEMA)
+        seen_event_ids: set[str] = {
+            row[0] for row in conn.execute("SELECT event_id FROM events_processed").fetchall()
+        }
 
         while True:
             messages: list[BrokerMessage] = broker.poll(config.active_main_topic, max_messages=batch_size)
@@ -432,7 +450,13 @@ def consume_and_process_stream(
                     latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
                     continue
 
-                # 2. Control de Watermark por partición y Allowed Lateness (Event-Time)
+                # 2. Deduplicación previa al watermark (evita enviar replays duplicados tardíos a DLQ)
+                if event.event_id in seen_event_ids:
+                    duplicates_skipped += 1
+                    latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
+                    continue
+
+                # 3. Control de Watermark por partición y Allowed Lateness (Event-Time)
                 is_late = 0
                 part_wm = partition_max_ts.get(msg.partition)
                 if part_wm is None or event.event_ts > part_wm:
@@ -534,6 +558,7 @@ def consume_and_process_stream(
                     continue
 
                 if inserted:
+                    seen_event_ids.add(event.event_id)
                     processed_unique += 1
                     if is_late:
                         late_accepted += 1
@@ -545,6 +570,9 @@ def consume_and_process_stream(
                     duplicates_skipped += 1
 
                 latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
+
+            conn.commit()
+            broker.commit()
 
         # Materializar métricas de ventanas tumbling de 1 minuto
         for (w_start, region), (cnt, amt, late_cnt) in window_agg.items():
@@ -605,13 +633,14 @@ def consume_and_process_stream(
             ),
         )
         conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
     if dlq_export_rows:
         q_file = _export_dlq_csv(dlq_export_rows, config.quarantine_dir, run_id)
         logger.warning("Mensajes DLQ exportados y sanitizados (%d): %s", len(dlq_export_rows), q_file)
 
     part_dist = (
-        broker.partition_distribution(config.main_topic)
+        broker.partition_distribution(config.active_main_topic)
         if isinstance(broker, InMemoryPartitionedBroker)
         else []
     )

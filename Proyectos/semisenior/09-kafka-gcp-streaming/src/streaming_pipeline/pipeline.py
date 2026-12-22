@@ -119,6 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             broker.flush()
             report = consume_and_process_stream(broker=broker, config=config)
+            broker.flush()
         finally:
             broker.close()
 

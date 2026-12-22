@@ -13,15 +13,16 @@ WORKDIR /app
 RUN groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser
 
-COPY pyproject.toml requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY pyproject.toml requirements.txt README.md docker-compose.yml ./
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=77.0.0" wheel && \
+    pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
 COPY schemas ./schemas
 COPY sql ./sql
 COPY scripts ./scripts
 
-RUN pip install --no-cache-dir --no-deps . && \
+RUN pip install --no-cache-dir --no-deps --no-build-isolation . && \
     mkdir -p /app/data/quarantine && \
     chown -R appuser:appuser /app
 

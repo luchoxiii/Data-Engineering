@@ -23,6 +23,28 @@ flowchart LR
     C -->|"SLA Error Rate / Late Spike"| G["Topic Alertas (retail.orders.alerts)"]
 ```
 
+## Estructura del proyecto
+
+```text
+09-kafka-gcp-streaming/
+├── README.md / README.en.md
+├── .env.example · Containerfile · docker-compose.yml · pyproject.toml
+├── schemas/                 # order_event_v1.schema.json (additionalProperties: false)
+├── scripts/                 # setup_gcp_streaming.{ps1,sh}, cleanup_gcp_streaming.{ps1,sh}
+├── sql/                     # 01_bigquery_streaming_schema.sql, 02_realtime_monitoring_queries.sql
+├── src/streaming_pipeline/  # config, schema, broker, producer, consumer, dataflow_pipeline, security, stream_validator, pipeline, logger
+└── tests/                   # Streaming E2E, DLQ, ventanas event-time, Kafka/GCP y OWASP
+```
+
+## Decisiones arquitectónicas (ADR) y Aceleración Rust
+
+| Decisión | Alternativa descartada | Justificación técnica |
+| :--- | :--- | :--- |
+| **Arquitectura Kappa (*Event-Time* + Watermark + Allowed Lateness)** | Micro-batch en *processing-time* sin watermark | Maneja eventos fuera de orden con exactitud temporal (`ALLOWED_LATENESS_SECONDS=120`) y actualiza ventanas tumbling de 60s sin perder precisión. |
+| **Contrato JSON Schema v1.0 + Dead-Letter Queue (`retail.orders.dlq`)** | Bloquear la partición ante *poison pills* | Aísla mensajes corruptos o vencidos sin detener el throughput del consumidor, habilitando replay auditado. |
+| **Deduplicación *idempotent-at-sink* (`event_id`) + `QUALIFY`** | Asumir entrega *exactly-once* sin clave | Soporta entregas *at-least-once* de Kafka/Pub/Sub garantizando cero duplicados en lecturas analíticas de BigQuery. |
+| **Particionado CRC32 y sanitización `CWE-1236` en Rust (`portfolio_fast_core`)** | Solo Python en el loop de alta frecuencia | Reduce la latencia por evento (`p50`/`p95`/`p99`) con paridad exacta y fallback automático a Python puro. |
+
 ## Estrategia de fallos, duplicados y eventos tardíos
 
 - **Fallos de esquema y mensajes corruptos:** todo evento que exceda `MAX_EVENT_BYTES`, contenga JSON malformado, campos extra (`additionalProperties: false`), `amount <= 0`/`NaN`/`Inf` o fecha inválida se deriva inmediatamente al topic **`retail.orders.dlq`**, a la tabla `dlq_events` y a una cuarentena CSV deduplicada y sanitizada (`CWE-1236`) sin bloquear el consumo del resto de la partición.

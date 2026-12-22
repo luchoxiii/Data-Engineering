@@ -1,3 +1,10 @@
+# Dependencias core Streaming (orjson Rust + dotenv) y tests
 python-dotenv>=1.0.1,<2.0.0
 orjson>=3.10.0,<4.0.0
 pytest>=8.3.0,<10.0.0
+
+# Extras opcionales Kafka y GCP Pub/Sub + Dataflow/Beam + BigQuery (ver también requirements-cloud.txt)
+# confluent-kafka>=2.5.0,<3.0.0          # pip install -e ".[kafka]"
+# apache-beam[gcp]>=2.59.0,<3.0.0        # pip install -e ".[gcp]"
+# google-cloud-pubsub>=2.23.0,<3.0.0     # pip install -e ".[gcp]"
+# google-cloud-bigquery>=3.25.0,<4.0.0   # pip install -e ".[gcp]"
