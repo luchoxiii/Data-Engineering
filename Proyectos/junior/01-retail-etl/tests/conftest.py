@@ -37,7 +37,7 @@ def sample_raw_df() -> pd.DataFrame:
                 "category": "Electronica",
                 "quantity": "3",
                 "unit_price": "100.00",
-                "discount_pct": "",
+                "discount_pct": "0",
                 "payment_method": "tarjeta_credito",
                 "source_file": "sales_b.csv",
             },

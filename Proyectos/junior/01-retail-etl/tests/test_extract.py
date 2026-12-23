@@ -67,3 +67,15 @@ def test_extract_handles_utf8_bom_csv(tmp_path: Path) -> None:
     assert len(files) == 1
     assert len(df) == 1
     assert df.iloc[0]["transaction_id"] == "TX-1"
+
+
+def test_extract_rejects_csv_with_extra_columns(tmp_path: Path) -> None:
+    extra_col_csv = tmp_path / "extra_cols.csv"
+    extra_col_csv.write_text(
+        "transaction_id,sale_date,store_id,customer_id,product_id,"
+        "product_name,category,quantity,unit_price,discount_pct,payment_method\n"
+        "TX-1,2025-01-01,STR-1,C-1,P-1,Prod,Cat,1,10,0,efectivo,EXTRA_DATA\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ExtractionError, match="columnas sobrantes"):
+        extract_csv_files(extra_col_csv)

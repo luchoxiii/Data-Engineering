@@ -84,11 +84,23 @@ def extract_csv_files(
         logger.info("Extrayendo archivo CSV: %s", csv_path.name)
         try:
             with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
-                raw_header = next(csv.reader(fh), None)
+                reader = csv.reader(fh)
+                raw_header = next(reader, None)
+                if not raw_header:
+                    raise ExtractionError(f"El archivo '{csv_path.name}' está vacío o sin encabezados.")
+                expected_cols = len(raw_header)
+                for line_no, row in enumerate(reader, start=2):
+                    if not row or not any(cell.strip() for cell in row):
+                        continue
+                    if len(row) > expected_cols:
+                        raise ExtractionError(
+                            f"El archivo '{csv_path.name}' contiene columnas sobrantes en la fila "
+                            f"{line_no} (esperadas={expected_cols}, encontradas={len(row)})."
+                        )
+        except ExtractionError:
+            raise
         except Exception as exc:
             raise ExtractionError(f"Error leyendo encabezados de '{csv_path}': {exc}") from exc
-        if not raw_header:
-            raise ExtractionError(f"El archivo '{csv_path.name}' está vacío o sin encabezados.")
         raw_norm = [normalize_column_name(col) for col in raw_header]
         seen_raw: set[str] = set()
         raw_dups = sorted({c for c in raw_norm if c in seen_raw or seen_raw.add(c)})
@@ -103,6 +115,7 @@ def extract_csv_files(
                 encoding="utf-8-sig",
                 keep_default_na=True,
                 index_col=False,
+                on_bad_lines="error",
             )
         except Exception as exc:
             raise ExtractionError(f"Error leyendo '{csv_path}': {exc}") from exc

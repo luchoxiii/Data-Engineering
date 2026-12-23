@@ -26,9 +26,9 @@ def test_pipeline_dry_run_end_to_end(tmp_path: Path, project_raw_dir: Path) -> N
     assert metrics.status == "SUCCESS"
     assert metrics.files_processed == 2
     assert metrics.rows_read == 26
-    assert metrics.rows_quarantined == 7
+    assert metrics.rows_quarantined == 8
     assert metrics.rows_duplicates == 2
-    assert metrics.rows_valid == 17
+    assert metrics.rows_valid == 16
     assert metrics.rows_loaded == 0
 
     quarantine_files = list(cfg.quarantine_dir.glob("quarantine_*.csv"))
@@ -67,8 +67,8 @@ def test_pipeline_idempotent_load_into_postgres(
 
     assert first_run.status == "SUCCESS"
     assert second_run.status == "SUCCESS"
-    assert first_run.rows_loaded == 17
-    assert second_run.rows_loaded == 17
+    assert first_run.rows_loaded == 16
+    assert second_run.rows_loaded == 16
 
     with psycopg.connect(cfg.db.dsn) as conn:
         with conn.cursor() as cur:
@@ -80,5 +80,5 @@ def test_pipeline_idempotent_load_into_postgres(
             )
             recorded_runs = cur.fetchone()[0]
 
-    assert total_sales == 17
+    assert total_sales == 16
     assert recorded_runs == 2

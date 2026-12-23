@@ -143,9 +143,11 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
 
     quantity_num = pd.to_numeric(df["quantity"], errors="coerce")
     unit_price_num = pd.to_numeric(df["unit_price"], errors="coerce")
+    unit_price_rounded = unit_price_num.round(2)
 
-    discount_clean = _clean_text_series(df["discount_pct"]).fillna("0")
+    discount_clean = _clean_text_series(df["discount_pct"])
     discount_num = pd.to_numeric(discount_clean, errors="coerce")
+    discount_rounded = discount_num.round(2)
 
     # 3. Evaluación de reglas de calidad por fila
     reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
@@ -176,14 +178,24 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
         unit_price_num.isna()
         | ~np.isfinite(unit_price_num)
         | (unit_price_num <= 0)
-        | (unit_price_num > MAX_UNIT_PRICE),
+        | (unit_price_rounded <= 0)
+        | (unit_price_rounded > MAX_UNIT_PRICE),
         "invalid_unit_price",
     )
+    _add_reason(discount_clean.isna(), "missing_discount_pct")
     _add_reason(
-        discount_num.isna() | ~np.isfinite(discount_num) | (discount_num < 0) | (discount_num > 100),
+        discount_clean.notna()
+        & (
+            discount_num.isna()
+            | ~np.isfinite(discount_num)
+            | (discount_num < 0)
+            | (discount_num > 100)
+            | (discount_rounded < 0)
+            | (discount_rounded > 100)
+        ),
         "invalid_discount_pct",
     )
-    est_total = quantity_num * unit_price_num * (1.0 - discount_num / 100.0)
+    est_total = quantity_num * unit_price_rounded * (1.0 - discount_rounded / 100.0)
     _add_reason(
         est_total.notna() & (~np.isfinite(est_total) | (est_total > MAX_TOTAL_AMOUNT)),
         "total_amount_overflow",
@@ -200,8 +212,8 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
     valid_df = df.loc[~invalid_mask].copy()
     valid_df["sale_date"] = parsed_date.loc[~invalid_mask].dt.date
     valid_df["quantity"] = quantity_num.loc[~invalid_mask].astype(int)
-    valid_df["unit_price"] = unit_price_num.loc[~invalid_mask].round(2)
-    valid_df["discount_pct"] = discount_num.loc[~invalid_mask].round(2)
+    valid_df["unit_price"] = unit_price_rounded.loc[~invalid_mask]
+    valid_df["discount_pct"] = discount_rounded.loc[~invalid_mask]
     valid_df["total_amount"] = (
         valid_df["quantity"]
         * valid_df["unit_price"]

@@ -151,3 +151,116 @@ def test_transform_quarantines_postgres_int32_and_numeric_overflow() -> None:
     assert len(result.quarantine_df) == 2
     assert "invalid_quantity" in result.quarantine_df.iloc[0]["rejection_reason"]
     assert "total_amount_overflow" in result.quarantine_df.iloc[1]["rejection_reason"]
+
+
+def test_transform_rejects_subcent_price_that_rounds_to_zero() -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "transaction_id": "TX-SUBCENT",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-01",
+                "product_name": "Micro Item",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "0.004",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+            {
+                "transaction_id": "TX-CENT-OK",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-02",
+                "product_name": "Valid Cent Item",
+                "category": "Electronica",
+                "quantity": "2",
+                "unit_price": "0.01",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+        ]
+    )
+    result = transform_sales(df)
+    assert len(result.valid_df) == 1
+    assert result.valid_df.iloc[0]["transaction_id"] == "TX-CENT-OK"
+    assert float(result.valid_df.iloc[0]["unit_price"]) == 0.01
+    assert len(result.quarantine_df) == 1
+    assert result.quarantine_df.iloc[0]["transaction_id"] == "TX-SUBCENT"
+    assert "invalid_unit_price" in result.quarantine_df.iloc[0]["rejection_reason"]
+
+
+def test_transform_quarantines_missing_discount_pct() -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "transaction_id": "TX-NODISC-1",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-01",
+                "product_name": "Monitor",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "349.00",
+                "discount_pct": "",
+                "payment_method": "transferencia",
+                "source_file": "a.csv",
+            },
+            {
+                "transaction_id": "TX-NODISC-2",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-02",
+                "product_name": "Mouse",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "50.00",
+                "discount_pct": "null",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+        ]
+    )
+    result = transform_sales(df)
+    assert result.valid_df.empty
+    assert len(result.quarantine_df) == 2
+    assert all("missing_discount_pct" in r for r in result.quarantine_df["rejection_reason"])
+
+
+def test_get_logger_preserves_configured_log_level(monkeypatch) -> None:
+    import logging
+    from retail_etl.logger import ROOT_LOGGER_NAME, configure_logging, get_logger
+
+    root = logging.getLogger(ROOT_LOGGER_NAME)
+    orig_level = root.level
+    try:
+        configure_logging("DEBUG")
+        assert root.level == logging.DEBUG
+        sub = get_logger("retail_etl.test_sub")
+        assert root.level == logging.DEBUG
+        assert sub.getEffectiveLevel() == logging.DEBUG
+
+        configure_logging("WARNING")
+        sub2 = get_logger("retail_etl.test_sub2")
+        assert root.level == logging.WARNING
+        assert sub2.getEffectiveLevel() == logging.WARNING
+
+        # Si el root aún no tiene handlers, get_logger respeta LOG_LEVEL del entorno
+        saved_handlers = list(root.handlers)
+        root.handlers.clear()
+        monkeypatch.setenv("LOG_LEVEL", "ERROR")
+        try:
+            sub3 = get_logger("retail_etl.test_sub3")
+            assert root.level == logging.ERROR
+            assert sub3.getEffectiveLevel() == logging.ERROR
+        finally:
+            root.handlers[:] = saved_handlers
+    finally:
+        root.setLevel(orig_level)
