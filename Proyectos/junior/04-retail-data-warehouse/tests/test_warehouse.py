@@ -157,3 +157,74 @@ def test_warehouse_preserves_latest_duplicate_monotonic_watermark_and_cloud_sql_
     assert "sslmode=disable" in pg_unix.dsn
     pg_tls = PostgresConfig("34.1.2.3", 5432, "retail_dw", "dw_user", "pw", sslmode="verify-ca", sslrootcert="/ca.pem")
     assert "sslrootcert=/ca.pem" in pg_tls.dsn
+
+
+def test_watermark_loads_late_arriving_valid_sales_and_updates_without_rollback(tmp_path: Path) -> None:
+    from retail_dw.warehouse import StarSchemaWarehouse
+
+    cfg = _make_sqlite_config(tmp_path)
+    jan = cfg.operational_data_dir / "sales_2025_01.csv"
+    feb = cfg.operational_data_dir / "sales_2025_02.csv"
+
+    # Carga inicial hasta febrero -> watermark en febrero (9 transacciones)
+    r_init = run_warehouse_etl(cfg, sales_files=[jan, feb])
+    assert r_init.kpis["transactions"] == 9
+    wm_feb = StarSchemaWarehouse(cfg).get_watermark("fact_sales")
+
+    # Re-ejecutar lo mismo sigue cargando 0 filas (idempotente)
+    r_same = run_warehouse_etl(cfg, sales_files=[jan, feb])
+    assert r_same.facts_loaded == 0
+
+    # Lote tardío con una venta nueva de enero (updated_at < watermark de febrero)
+    # y una corrección tardía de una venta existente (W-2025-0001) con timestamp
+    # posterior al persistido (2025-01-05T10:15:00Z) pero menor al watermark de febrero
+    late_csv = tmp_path / "sales_late_jan.csv"
+    late_csv.write_text(
+        "sale_id,sale_date,product_id,customer_id,store_id,quantity,unit_price,discount_pct,updated_at\n"
+        "W-2025-LATE-01,2025-01-12,P-001,C-001,S-01,2,100.00,0,2025-01-12T18:00:00Z\n"
+        "W-2025-0001,2025-01-05,P-001,C-001,S-01,3,99.90,10,2025-01-20T09:00:00Z\n",
+        encoding="utf-8",
+    )
+    r_late = run_warehouse_etl(cfg, sales_files=[late_csv])
+    assert r_late.facts_loaded == 2
+    assert r_late.kpis["transactions"] == 10
+    assert r_late.kpis["net_revenue"] > r_init.kpis["net_revenue"]
+    # El watermark nunca retrocede a enero
+    assert StarSchemaWarehouse(cfg).get_watermark("fact_sales") == wm_feb
+
+    # Re-ejecutar el lote tardío no duplica ni recarga (0 hechos)
+    r_late_repeat = run_warehouse_etl(cfg, sales_files=[late_csv])
+    assert r_late_repeat.facts_loaded == 0
+    assert r_late_repeat.kpis["transactions"] == 10
+
+
+def test_subsecond_timestamp_precision_preserved_for_dedup_and_incremental_updates(
+    tmp_path: Path,
+) -> None:
+    from retail_dw.warehouse import StarSchemaWarehouse
+
+    cfg = _make_sqlite_config(tmp_path)
+    batch1 = tmp_path / "sales_subsec_1.csv"
+    batch1.write_text(
+        "sale_id,sale_date,product_id,customer_id,store_id,quantity,unit_price,discount_pct,updated_at\n"
+        "W-SUB-1,2025-02-20,P-001,C-001,S-01,1,100.00,0,2025-02-20T10:00:00.120000Z\n"
+        "W-SUB-1,2025-02-20,P-001,C-001,S-01,2,100.00,0,2025-02-20T10:00:00.650000Z\n",
+        encoding="utf-8",
+    )
+    r1 = run_warehouse_etl(cfg, sales_files=[batch1])
+    assert r1.facts_loaded == 1
+    assert r1.kpis["total_units"] == 2
+    wm1 = StarSchemaWarehouse(cfg).get_watermark("fact_sales")
+    assert wm1 == "2025-02-20T10:00:00.650000Z"
+
+    # Actualización 250ms después dentro del mismo segundo -> debe detectarse y aplicarse
+    batch2 = tmp_path / "sales_subsec_2.csv"
+    batch2.write_text(
+        "sale_id,sale_date,product_id,customer_id,store_id,quantity,unit_price,discount_pct,updated_at\n"
+        "W-SUB-1,2025-02-20,P-001,C-001,S-01,4,100.00,0,2025-02-20T10:00:00.900000Z\n",
+        encoding="utf-8",
+    )
+    r2 = run_warehouse_etl(cfg, sales_files=[batch2])
+    assert r2.facts_loaded == 1
+    assert r2.kpis["total_units"] == 4
+    assert StarSchemaWarehouse(cfg).get_watermark("fact_sales") == "2025-02-20T10:00:00.900000Z"

@@ -152,6 +152,7 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
             ON CONFLICT (date_sk) DO NOTHING
         """,
         "get_watermark": "SELECT last_watermark FROM etl_watermarks WHERE entity_name = ?",
+        "select_existing_sales": "SELECT sale_id, source_updated_at FROM fact_sales",
         "upsert_fact": """
             INSERT INTO fact_sales (
                 sale_id, date_sk, product_sk, customer_sk, store_sk,
@@ -240,6 +241,7 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
             ON CONFLICT (date_sk) DO NOTHING
         """,
         "get_watermark": "SELECT last_watermark FROM dw.etl_watermarks WHERE entity_name = %s",
+        "select_existing_sales": "SELECT sale_id, source_updated_at FROM dw.fact_sales",
         "upsert_fact": """
             INSERT INTO dw.fact_sales (
                 sale_id, date_sk, product_sk, customer_sk, store_sk,
@@ -436,6 +438,18 @@ class StarSchemaWarehouse:
                 val = row[0]
                 return val.isoformat() if hasattr(val, "isoformat") else str(val)
 
+    def get_existing_sales_timestamps(self) -> dict[str, pd.Timestamp]:
+        """Devuelve el mapa sale_id -> source_updated_at (UTC) existente en fact_sales para admitir late-arriving data."""
+        with self._connect() as conn:
+            with closing(conn.cursor()) as cur:
+                cur.execute(self.sql["select_existing_sales"])
+                rows = cur.fetchall()
+        result: dict[str, pd.Timestamp] = {}
+        for sid, ts in rows:
+            ts_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+            result[str(sid)] = pd.to_datetime(ts_str, format="ISO8601", utc=True)
+        return result
+
     def load_facts_incremental(
         self,
         valid_df: pd.DataFrame,
@@ -451,9 +465,32 @@ class StarSchemaWarehouse:
         existing_wm = self.get_watermark("fact_sales")
         watermark = None if full_refresh else existing_wm
         if watermark:
-            wm_ts = pd.to_datetime(watermark, utc=True)
-            row_ts = pd.to_datetime(valid_df["source_updated_at"], utc=True)
-            to_load = valid_df.loc[row_ts > wm_ts].copy()
+            wm_ts = pd.to_datetime(watermark, format="ISO8601", utc=True)
+            row_ts = pd.to_datetime(valid_df["source_updated_at"], format="ISO8601", utc=True)
+            existing_sales = self.get_existing_sales_timestamps()
+
+            # Carga registros posteriores al watermark, ventas tardías (late-arriving) aún no existentes
+            # en fact_sales, y actualizaciones tardías cuyo source_updated_at supera el ya persistido.
+            keep_mask: list[bool] = []
+            late_arrivals = 0
+            for sid, ts in zip(valid_df["sale_id"].astype(str), row_ts):
+                if ts > wm_ts:
+                    keep_mask.append(True)
+                    continue
+                prev_ts = existing_sales.get(sid)
+                if prev_ts is None or ts > prev_ts:
+                    keep_mask.append(True)
+                    late_arrivals += 1
+                else:
+                    keep_mask.append(False)
+
+            to_load = valid_df.loc[keep_mask].copy()
+            if late_arrivals:
+                logger.info(
+                    "Detectados %d registros tardíos (late-arriving / correcciones) con timestamp <= watermark (%s); se incorporan idempotentemente.",
+                    late_arrivals,
+                    watermark,
+                )
         else:
             to_load = valid_df.copy()
 
@@ -462,12 +499,13 @@ class StarSchemaWarehouse:
             return 0
 
         now_utc = datetime.now(timezone.utc).isoformat()
-        batch_max_wm = str(to_load["source_updated_at"].max())
-        # Nunca retroceder el watermark si se hace --full-refresh sobre un lote histórico más antiguo
-        if existing_wm and pd.to_datetime(existing_wm, utc=True) > pd.to_datetime(batch_max_wm, utc=True):
-            effective_wm = pd.to_datetime(existing_wm, utc=True).strftime("%Y-%m-%dT%H:%M:%SZ")
+        batch_max_ts = pd.to_datetime(to_load["source_updated_at"], format="ISO8601", utc=True).max()
+        # Nunca retroceder el watermark si se hace --full-refresh o llega un lote tardío más antiguo; preservar microsegundos
+        if existing_wm:
+            existing_wm_ts = pd.to_datetime(existing_wm, format="ISO8601", utc=True)
+            effective_wm = max(existing_wm_ts, batch_max_ts).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         else:
-            effective_wm = batch_max_wm
+            effective_wm = batch_max_ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
         date_rows = self._build_date_rows(list(to_load["sale_date"]))
         records = [

@@ -99,15 +99,32 @@ def read_checked_csv(csv_path: Path, max_file_size_mb: int = 100) -> pd.DataFram
             f"El archivo '{csv_path.name}' excede el límite permitido de {max_file_size_mb} MB."
         )
     with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
-        raw_header = next(csv.reader(fh), None)
-    if not raw_header:
-        raise ValueError(f"Archivo operacional vacío sin encabezados: {csv_path.name}")
+        reader = csv.reader(fh)
+        raw_header = next(reader, None)
+        if not raw_header:
+            raise ValueError(f"Archivo operacional vacío sin encabezados: {csv_path.name}")
+        expected_cols = len(raw_header)
+        for line_no, row in enumerate(reader, start=2):
+            if not row or not any(cell.strip() for cell in row):
+                continue
+            if len(row) > expected_cols:
+                raise ValueError(
+                    f"El archivo '{csv_path.name}' contiene columnas sobrantes en la fila "
+                    f"{line_no} (esperadas={expected_cols}, encontradas={len(row)})."
+                )
     normalized = [c.strip().lower() for c in raw_header]
     seen: set[str] = set()
     dups = sorted({c for c in normalized if c in seen or seen.add(c)})
     if dups:
         raise ValueError(f"Columnas duplicadas tras normalizar en '{csv_path.name}': {dups}")
-    df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=True, index_col=False)
+    df = pd.read_csv(
+        csv_path,
+        dtype=str,
+        encoding="utf-8-sig",
+        keep_default_na=True,
+        index_col=False,
+        on_bad_lines="error",
+    )
     df.columns = normalized
     return df
 
@@ -205,10 +222,17 @@ def validate_sales_facts(
         df[col] = _clean_text(df[col]).str.upper()
 
     sale_date = pd.to_datetime(df["sale_date"].astype("string").str.strip(), format="%Y-%m-%d", errors="coerce")
-    updated_at = pd.to_datetime(df["updated_at"].astype("string").str.strip(), utc=True, errors="coerce")
+    updated_at = pd.to_datetime(
+        df["updated_at"].astype("string").str.strip(),
+        format="ISO8601",
+        utc=True,
+        errors="coerce",
+    )
     qty = pd.to_numeric(df["quantity"], errors="coerce")
     price = pd.to_numeric(df["unit_price"], errors="coerce")
+    price_rounded = price.round(2)
     discount = pd.to_numeric(_clean_text(df["discount_pct"]).fillna("0"), errors="coerce")
+    discount_rounded = discount.round(2)
 
     reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
 
@@ -228,11 +252,23 @@ def validate_sales_facts(
         "invalid_quantity",
     )
     _add(
-        price.isna() | ~np.isfinite(price) | (price <= 0) | (price > MAX_UNIT_PRICE),
+        price.isna()
+        | ~np.isfinite(price)
+        | (price <= 0)
+        | (price_rounded <= 0)
+        | (price_rounded > MAX_UNIT_PRICE),
         "invalid_unit_price",
     )
-    _add(discount.isna() | ~np.isfinite(discount) | (discount < 0) | (discount > 100), "invalid_discount_pct")
-    est_gross = qty * price
+    _add(
+        discount.isna()
+        | ~np.isfinite(discount)
+        | (discount < 0)
+        | (discount > 100)
+        | (discount_rounded < 0)
+        | (discount_rounded > 100),
+        "invalid_discount_pct",
+    )
+    est_gross = qty * price_rounded
     _add(
         est_gross.notna() & (~np.isfinite(est_gross) | (est_gross > MAX_TOTAL_AMOUNT)),
         "amount_overflow",
@@ -248,8 +284,8 @@ def validate_sales_facts(
         valid_df["sale_date"] = sale_date.loc[~invalid_mask].dt.date
         valid_df["date_sk"] = sale_date.loc[~invalid_mask].dt.strftime("%Y%m%d").astype(int)
         valid_df["quantity"] = qty.loc[~invalid_mask].astype(int)
-        valid_df["unit_price"] = price.loc[~invalid_mask].round(2)
-        valid_df["discount_pct"] = discount.loc[~invalid_mask].round(2)
+        valid_df["unit_price"] = price_rounded.loc[~invalid_mask]
+        valid_df["discount_pct"] = discount_rounded.loc[~invalid_mask]
         valid_df["gross_amount"] = (valid_df["quantity"] * valid_df["unit_price"]).round(2)
         valid_df["net_amount"] = (
             valid_df["gross_amount"] * (1.0 - valid_df["discount_pct"] / 100.0)
@@ -259,9 +295,9 @@ def validate_sales_facts(
         ).round(2)
         valid_df["margin_amount"] = (valid_df["net_amount"] - valid_df["cost_amount"]).round(2)
         valid_df["source_updated_at"] = updated_at.loc[~invalid_mask].dt.strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
+            "%Y-%m-%dT%H:%M:%S.%fZ"
         )
-        # Ordenar por timestamp antes de deduplicar para conservar siempre la versión más reciente
+        # Ordenar por timestamp completo (con microsegundos) antes de deduplicar para conservar siempre la versión más reciente
         valid_df = (
             valid_df.sort_values("source_updated_at", kind="mergesort")
             .drop_duplicates(subset=["sale_id"], keep="last")
