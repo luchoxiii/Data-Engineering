@@ -190,14 +190,53 @@ def validate_adf_directory(adf_dir: Path) -> ValidationReport:
                             f"(permitidos: {sorted(VALID_SP_PARAM_TYPES)})."
                         )
 
-    # Integridad referencial: Triggers -> Pipelines
+    # Integridad referencial y estado activo de Triggers -> Pipelines
     for tr_name, tr in triggers.items():
-        for pl_entry in tr.get("properties", {}).get("pipelines", []):
+        tr_props = tr.get("properties", {})
+        if tr_props.get("runtimeState") != "Started":
+            errors.append(
+                f"[ADF Trigger] Trigger '{tr_name}' está detenido (runtimeState='{tr_props.get('runtimeState')}'); debe estar en 'Started'."
+            )
+        for pl_entry in tr_props.get("pipelines", []):
             pl_ref = pl_entry.get("pipelineReference", {}).get("referenceName")
             if pl_ref not in pipelines:
                 errors.append(
                     f"Trigger '{tr_name}' referencia un pipeline inexistente: '{pl_ref}'."
                 )
+
+    # Verificación cruzada con sql/01_schema_azure_sql.sql (cuando existe junto a adf/)
+    sql_schema = adf_dir.parent / "sql" / "01_schema_azure_sql.sql"
+    if sql_schema.exists():
+        sql_txt = sql_schema.read_text(encoding="utf-8")
+        for pl_name, pl in pipelines.items():
+            for act in pl.get("properties", {}).get("activities", []):
+                if act.get("type") == "SqlServerStoredProcedure":
+                    sp_raw = str(act.get("typeProperties", {}).get("storedProcedureName", ""))
+                    sp_clean = sp_raw.replace("[", "").replace("]", "").strip()
+                    if sp_clean and sp_clean not in sql_txt:
+                        errors.append(
+                            f"[SQL Schema] El SP '{sp_clean}' invocado por '{pl_name}' no está definido en sql/01_schema_azure_sql.sql."
+                        )
+        for req_obj in ("adf.stg_sales", "adf.sales_curated", "adf.sales_quarantine", "adf.pipeline_runs"):
+            if req_obj not in sql_txt:
+                errors.append(f"[SQL Schema] Objeto obligatorio '{req_obj}' ausente en sql/01_schema_azure_sql.sql.")
+        if "total_amount_overflow" not in sql_txt or "DECIMAL(38, 0)" not in sql_txt:
+            errors.append(
+                "[SQL Schema] sql/01_schema_azure_sql.sql debe proteger quantity * unit_price contra desbordamiento de DECIMAL(14,2)."
+            )
+
+    # Verificación de endurecimiento de aprovisionamiento Azure (cuando existe scripts/setup_azure.ps1)
+    setup_ps1 = adf_dir.parent / "scripts" / "setup_azure.ps1"
+    if setup_ps1.exists():
+        ps1_txt = setup_ps1.read_text(encoding="utf-8")
+        if re.search(r"--start-ip-address\s+0\.0\.0\.0", ps1_txt):
+            errors.append(
+                "[OWASP A05] scripts/setup_azure.ps1 expone Azure SQL con regla firewall 0.0.0.0 (use Managed Private Endpoint o IP explícita)."
+            )
+        if "FROM EXTERNAL PROVIDER" not in ps1_txt:
+            errors.append(
+                "[OWASP A01] scripts/setup_azure.ps1 no concede permisos SQL (CREATE USER ... FROM EXTERNAL PROVIDER) a la Managed Identity de ADF."
+            )
 
     return ValidationReport(
         linked_services=sorted(linked_services),

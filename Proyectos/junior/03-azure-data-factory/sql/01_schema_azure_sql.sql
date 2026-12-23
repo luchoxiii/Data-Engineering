@@ -116,7 +116,7 @@ BEGIN
         DELETE FROM adf.sales_quarantine
         WHERE processing_date = @processing_date;
 
-        -- Aislar filas inválidas (nulos, fecha inválida, cantidad/precio <= 0 o longitudes fuera de límite)
+        -- Aislar filas inválidas (nulos, fecha inválida, cantidad/precio <= 0, overflow de total_amount o longitudes fuera de límite)
         INSERT INTO adf.sales_quarantine (
             run_id, processing_date, source_path,
             sale_id, sale_date, region, store_code, product_sku, quantity, unit_price,
@@ -141,7 +141,18 @@ BEGIN
                     CASE WHEN NULLIF(LTRIM(RTRIM(s.store_code)), '') IS NULL OR LEN(LTRIM(RTRIM(s.store_code))) > 30 THEN ';invalid_store_code' ELSE '' END,
                     CASE WHEN NULLIF(LTRIM(RTRIM(s.product_sku)), '') IS NULL OR LEN(LTRIM(RTRIM(s.product_sku))) > 50 THEN ';invalid_product_sku' ELSE '' END,
                     CASE WHEN TRY_CAST(LTRIM(RTRIM(s.quantity)) AS INT) IS NULL OR TRY_CAST(LTRIM(RTRIM(s.quantity)) AS INT) <= 0 THEN ';invalid_quantity' ELSE '' END,
-                    CASE WHEN TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) IS NULL OR TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) <= 0 THEN ';invalid_unit_price' ELSE '' END
+                    CASE WHEN TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) IS NULL OR TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) <= 0 THEN ';invalid_unit_price' ELSE '' END,
+                    CASE
+                        WHEN TRY_CAST(LTRIM(RTRIM(s.quantity)) AS INT) > 0
+                         AND TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) > 0
+                         AND TRY_CAST(
+                                CAST(TRY_CAST(LTRIM(RTRIM(s.quantity)) AS BIGINT) AS DECIMAL(38, 0))
+                                * TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2))
+                             AS DECIMAL(14, 2)
+                             ) IS NULL
+                        THEN ';total_amount_overflow'
+                        ELSE ''
+                    END
                 ), 1, 1, ''
             )
         FROM adf.stg_sales AS s
@@ -154,11 +165,21 @@ BEGIN
               OR NULLIF(LTRIM(RTRIM(s.product_sku)), '') IS NULL OR LEN(LTRIM(RTRIM(s.product_sku))) > 50
               OR TRY_CAST(LTRIM(RTRIM(s.quantity)) AS INT) IS NULL OR TRY_CAST(LTRIM(RTRIM(s.quantity)) AS INT) <= 0
               OR TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) IS NULL OR TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) <= 0
+              OR (
+                  TRY_CAST(LTRIM(RTRIM(s.quantity)) AS INT) > 0
+                  AND TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2)) > 0
+                  AND TRY_CAST(
+                        CAST(TRY_CAST(LTRIM(RTRIM(s.quantity)) AS BIGINT) AS DECIMAL(38, 0))
+                        * TRY_CAST(LTRIM(RTRIM(s.unit_price)) AS DECIMAL(12, 2))
+                      AS DECIMAL(14, 2)
+                      ) IS NULL
+              )
           );
 
         SET @rows_quarantined = @@ROWCOUNT;
 
         -- Deduplicar registros válidos por sale_id con ROW_NUMBER() (evita error 8672 de SQL Server)
+        -- Usa aritmética DECIMAL(38, 0) + TRY_CAST a DECIMAL(14, 2) para evitar desbordamiento aritmético (Error 8115)
         ;WITH clean_staging AS (
             SELECT
                 UPPER(LTRIM(RTRIM(sale_id)))                                               AS sale_id,
@@ -168,7 +189,11 @@ BEGIN
                 UPPER(LTRIM(RTRIM(product_sku)))                                           AS product_sku,
                 TRY_CAST(LTRIM(RTRIM(quantity)) AS INT)                                    AS quantity,
                 TRY_CAST(LTRIM(RTRIM(unit_price)) AS DECIMAL(12, 2))                       AS unit_price,
-                CAST(TRY_CAST(LTRIM(RTRIM(quantity)) AS INT) * TRY_CAST(LTRIM(RTRIM(unit_price)) AS DECIMAL(12, 2)) AS DECIMAL(14, 2)) AS total_amount,
+                TRY_CAST(
+                    CAST(TRY_CAST(LTRIM(RTRIM(quantity)) AS BIGINT) AS DECIMAL(38, 0))
+                    * TRY_CAST(LTRIM(RTRIM(unit_price)) AS DECIMAL(12, 2))
+                    AS DECIMAL(14, 2)
+                )                                                                          AS total_amount,
                 processing_date,
                 source_path,
                 ROW_NUMBER() OVER (PARTITION BY UPPER(LTRIM(RTRIM(sale_id))) ORDER BY loaded_at_utc DESC) AS rn
@@ -181,6 +206,11 @@ BEGIN
               AND NULLIF(LTRIM(RTRIM(product_sku)), '') IS NOT NULL AND LEN(LTRIM(RTRIM(product_sku))) <= 50
               AND TRY_CAST(LTRIM(RTRIM(quantity)) AS INT) > 0
               AND TRY_CAST(LTRIM(RTRIM(unit_price)) AS DECIMAL(12, 2)) > 0
+              AND TRY_CAST(
+                    CAST(TRY_CAST(LTRIM(RTRIM(quantity)) AS BIGINT) AS DECIMAL(38, 0))
+                    * TRY_CAST(LTRIM(RTRIM(unit_price)) AS DECIMAL(12, 2))
+                    AS DECIMAL(14, 2)
+                  ) IS NOT NULL
         )
         MERGE adf.sales_curated AS tgt
         USING (

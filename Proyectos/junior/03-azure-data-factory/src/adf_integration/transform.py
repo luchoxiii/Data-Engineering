@@ -31,6 +31,9 @@ MAX_FIELD_LENGTHS: dict[str, int] = {
     "store_code": 30,
     "product_sku": 50,
 }
+MAX_INT32: int = 2_147_483_647
+MAX_UNIT_PRICE: float = 9_999_999_999.99
+MAX_TOTAL_AMOUNT: float = 999_999_999_999.99
 
 NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
 FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n")
@@ -70,15 +73,32 @@ def transform_sales_csv(
 ) -> TransformResult:
     """Lee el CSV desde ADLS raw, valida reglas de calidad y deduplica por sale_id."""
     with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
-        raw_header = next(csv.reader(fh), None)
-    if not raw_header:
-        raise ValueError(f"CSV vacío sin encabezados: '{csv_path.name}'")
+        reader = csv.reader(fh)
+        raw_header = next(reader, None)
+        if not raw_header:
+            raise ValueError(f"CSV vacío sin encabezados: '{csv_path.name}'")
+        expected_cols = len(raw_header)
+        for line_no, row in enumerate(reader, start=2):
+            if not row or not any(cell.strip() for cell in row):
+                continue
+            if len(row) > expected_cols:
+                raise ValueError(
+                    f"El CSV '{csv_path.name}' contiene columnas sobrantes en la fila "
+                    f"{line_no} (esperadas={expected_cols}, encontradas={len(row)})."
+                )
     normalized = [c.strip().lower() for c in raw_header]
     seen: set[str] = set()
     dups = sorted({c for c in normalized if c in seen or seen.add(c)})
     if dups:
         raise ValueError(f"Columnas duplicadas tras normalizar en '{csv_path.name}': {dups}")
-    raw_df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=True)
+    raw_df = pd.read_csv(
+        csv_path,
+        dtype=str,
+        encoding="utf-8-sig",
+        keep_default_na=True,
+        index_col=False,
+        on_bad_lines="error",
+    )
     raw_df.columns = normalized
 
     missing = [col for col in REQUIRED_COLUMNS if col not in raw_df.columns]
@@ -101,6 +121,7 @@ def transform_sales_csv(
     )
     qty = pd.to_numeric(df["quantity"], errors="coerce")
     price = pd.to_numeric(df["unit_price"], errors="coerce")
+    price_rounded = price.round(2)
 
     reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
 
@@ -114,8 +135,23 @@ def transform_sales_csv(
         _add_reason(df[col].str.len().fillna(0) > MAX_FIELD_LENGTHS[col], f"too_long_{col}")
 
     _add_reason(parsed_date.isna(), "invalid_sale_date")
-    _add_reason(qty.isna() | ~np.isfinite(qty) | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
-    _add_reason(price.isna() | ~np.isfinite(price) | (price <= 0), "invalid_unit_price")
+    _add_reason(
+        qty.isna() | ~np.isfinite(qty) | (qty <= 0) | (qty > MAX_INT32) | (qty % 1 != 0),
+        "invalid_quantity",
+    )
+    _add_reason(
+        price.isna()
+        | ~np.isfinite(price)
+        | (price <= 0)
+        | (price_rounded <= 0)
+        | (price_rounded > MAX_UNIT_PRICE),
+        "invalid_unit_price",
+    )
+    est_total = qty * price_rounded
+    _add_reason(
+        est_total.notna() & (~np.isfinite(est_total) | (est_total > MAX_TOTAL_AMOUNT)),
+        "total_amount_overflow",
+    )
 
     invalid_mask = reasons != ""
     quarantine_df = raw_df.loc[invalid_mask].copy()
@@ -125,7 +161,7 @@ def transform_sales_csv(
     valid_df = df.loc[~invalid_mask].copy()
     valid_df["sale_date"] = parsed_date.loc[~invalid_mask].dt.strftime("%Y-%m-%d")
     valid_df["quantity"] = qty.loc[~invalid_mask].astype(int)
-    valid_df["unit_price"] = price.loc[~invalid_mask].round(2)
+    valid_df["unit_price"] = price_rounded.loc[~invalid_mask]
     valid_df["total_amount"] = (valid_df["quantity"] * valid_df["unit_price"]).round(2)
     valid_df["processing_date"] = processing_date.isoformat()
     valid_df["source_path"] = source_adls_path

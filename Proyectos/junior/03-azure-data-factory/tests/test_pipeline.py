@@ -100,3 +100,21 @@ def test_adf_transform_rejects_infinity_price(tmp_path: Path) -> None:
     res = transform_sales_csv(inf_csv, date(2025, 2, 28), "raw/sales/inf.csv")
     assert res.valid_df.empty
     assert "invalid_unit_price" in res.quarantine_df.iloc[0]["rejection_reason"]
+
+
+def test_adf_transform_quarantines_decimal14_2_overflow(tmp_path: Path) -> None:
+    from adf_integration.transform import transform_sales_csv
+
+    ovf_csv = tmp_path / "overflow.csv"
+    ovf_csv.write_text(
+        "sale_id,sale_date,region,store_code,product_sku,quantity,unit_price\n"
+        "ADF-OVF,2025-02-28,Norte,ST-1,SKU-1,2000000,999999.99\n"
+        "ADF-OK,2025-02-28,Norte,ST-1,SKU-1,2,50.00\n",
+        encoding="utf-8",
+    )
+    res = transform_sales_csv(ovf_csv, date(2025, 2, 28), "raw/sales/overflow.csv")
+    assert len(res.valid_df) == 1
+    assert res.valid_df.iloc[0]["sale_id"] == "ADF-OK"
+    assert len(res.quarantine_df) == 1
+    assert res.quarantine_df.iloc[0]["sale_id"] == "ADF-OVF"
+    assert "total_amount_overflow" in res.quarantine_df.iloc[0]["rejection_reason"]

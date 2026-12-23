@@ -3,7 +3,7 @@
   "type": "Microsoft.DataFactory/factories/triggers",
   "properties": {
     "description": "Trigger programado diario (02:00 UTC) que ejecuta pl_ingest_sales_to_sql parametrizado por fecha",
-    "runtimeState": "Stopped",
+    "runtimeState": "Started",
     "type": "ScheduleTrigger",
     "typeProperties": {
       "recurrence": {
