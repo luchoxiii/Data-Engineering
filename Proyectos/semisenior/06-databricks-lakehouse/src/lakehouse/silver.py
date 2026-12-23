@@ -48,6 +48,7 @@ SILVER_ARROW_SCHEMA = pa.schema(
         pa.field("net_amount", pa.float64(), nullable=False),
         pa.field("status", pa.string(), nullable=False),
         pa.field("_source_file", pa.string(), nullable=False),
+        pa.field("_ingested_at", pa.string(), nullable=False),
         pa.field("_processed_at", pa.string(), nullable=False),
     ]
 )
@@ -179,8 +180,16 @@ def process_silver_merge(
             valid_df["gross_amount"] * (1.0 - valid_df["discount_pct"] / 100.0)
         ).round(2)
         valid_df["_processed_at"] = datetime.now(timezone.utc).isoformat()
+        valid_df["_ingested_at"] = (
+            pd.to_datetime(valid_df["_ingested_at"], format="ISO8601", utc=True)
+            .dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        )
 
-        valid_df = valid_df.sort_values(["_ingested_at", "_source_file"], kind="stable")
+        # Deduplicación determinista: prevalece el evento más reciente (order_date, _ingested_at) con desempate estable
+        valid_df = valid_df.sort_values(
+            ["order_date", "_ingested_at", "_source_file", "_batch_id", "status", "quantity", "unit_price"],
+            kind="stable",
+        )
         before_dedup = len(valid_df)
         valid_df = valid_df.drop_duplicates(subset=["order_id"], keep="last").reset_index(drop=True)
         duplicates_removed = before_dedup - len(valid_df)
@@ -205,7 +214,12 @@ def process_silver_merge(
                     source_alias="s",
                     target_alias="t",
                 )
-                .when_matched_update_all()
+                .when_matched_update_all(
+                    predicate=(
+                        "s.order_date > t.order_date "
+                        "OR (s.order_date = t.order_date AND s._ingested_at >= t._ingested_at)"
+                    )
+                )
                 .when_not_matched_insert_all()
                 .execute()
             )

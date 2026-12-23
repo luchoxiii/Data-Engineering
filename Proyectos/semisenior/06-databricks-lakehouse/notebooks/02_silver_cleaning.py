@@ -87,7 +87,10 @@ reasons_array = F.array_compact(
             F.col("discount_pct_clean").isNull() | ~F.col("discount_pct_clean").between(0, 100),
             F.lit("invalid_discount_pct"),
         ),
-        F.when(~F.col("status_clean").isin("COMPLETED", "CANCELLED"), F.lit("invalid_status")),
+        F.when(
+            F.col("status_clean").isNull() | ~F.col("status_clean").isin("COMPLETED", "CANCELLED"),
+            F.lit("invalid_status"),
+        ),
     )
 )
 
@@ -143,8 +146,23 @@ if spark.catalog.tableExists(QUARANTINE_TABLE):
 else:
     quarantine_df.write.format("delta").mode("overwrite").saveAsTable(QUARANTINE_TABLE)
 
-# Deduplicación determinística por última ingesta para registros válidos
-window_spec = Window.partitionBy("order_id_clean").orderBy(F.col("_ingested_at").desc())
+# Deduplicación determinística por recencia del evento e ingesta, con desempate estable completo
+window_spec = Window.partitionBy("order_id_clean").orderBy(
+    F.col("order_date_clean").desc(),
+    F.col("_ingested_at").desc(),
+    F.col("_source_file").desc(),
+    F.col("_batch_id").desc(),
+    F.sha2(
+        F.concat_ws(
+            "|",
+            F.coalesce(F.col("status_clean"), F.lit("")),
+            F.coalesce(F.col("quantity_clean").cast("string"), F.lit("")),
+            F.coalesce(F.col("unit_price_clean").cast("string"), F.lit("")),
+            F.coalesce(F.col("discount_pct_clean").cast("string"), F.lit("")),
+        ),
+        256,
+    ).desc(),
+)
 
 silver_updates = (
     evaluated.filter(F.col("rejection_reason") == "")
@@ -174,12 +192,13 @@ silver_updates = (
         .alias("net_amount"),
         F.col("status_clean").alias("status"),
         F.col("_source_file"),
+        F.col("_ingested_at"),
         F.current_timestamp().alias("_processed_at"),
     )
 )
 
 # COMMAND ----------
-# Delta Lake SQL ACID MERGE (compatible con Unity Catalog Shared USER_ISOLATION y Serverless)
+# Delta Lake SQL ACID MERGE (protege contra sobrescritura por eventos más antiguos)
 if spark.catalog.tableExists(SILVER_TABLE):
     silver_updates.createOrReplaceTempView("_tmp_silver_orders_updates")
     spark.sql(
@@ -187,7 +206,10 @@ if spark.catalog.tableExists(SILVER_TABLE):
         MERGE INTO {SILVER_TABLE} AS t
         USING _tmp_silver_orders_updates AS s
         ON t.order_id = s.order_id
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND (
+            s.order_date > t.order_date
+            OR (s.order_date = t.order_date AND s._ingested_at >= t._ingested_at)
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )

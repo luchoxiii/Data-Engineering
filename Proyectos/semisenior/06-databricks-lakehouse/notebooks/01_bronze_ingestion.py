@@ -42,9 +42,18 @@ if not UC_ID_RE.match(CATALOG) or not UC_ID_RE.match(BRONZE_SCHEMA):
 
 # En AWS Databricks Unity Catalog, las External Locations exigen `s3://` y rechazan `s3a://`
 LANDING_PATH = "s3://" + RAW_LANDING_PATH[6:] if RAW_LANDING_PATH.startswith("s3a://") else RAW_LANDING_PATH
-if not LANDING_PATH.startswith(ALLOWED_PREFIXES):
+CHECKPOINT_PATH = "s3://" + CHECKPOINT_PATH[6:] if CHECKPOINT_PATH.startswith("s3a://") else CHECKPOINT_PATH
+if INGESTION_MODE not in {"batch", "autoloader"}:
+    raise ValueError(f"ingestion_mode inválido '{INGESTION_MODE}': debe ser 'batch' o 'autoloader'.")
+if not LANDING_PATH.startswith(ALLOWED_PREFIXES) or ".." in LANDING_PATH.split("/"):
     raise ValueError(
-        f"landing_path '{LANDING_PATH}' debe iniciar con alguno de {ALLOWED_PREFIXES} para Unity Catalog."
+        f"landing_path '{LANDING_PATH}' debe iniciar con alguno de {ALLOWED_PREFIXES} y sin '..' para Unity Catalog."
+    )
+if INGESTION_MODE == "autoloader" and (
+    not CHECKPOINT_PATH.startswith(ALLOWED_PREFIXES) or ".." in CHECKPOINT_PATH.split("/")
+):
+    raise ValueError(
+        f"checkpoint_path '{CHECKPOINT_PATH}' debe iniciar con alguno de {ALLOWED_PREFIXES} y sin '..' para Unity Catalog."
     )
 
 BRONZE_TABLE = f"`{CATALOG}`.`{BRONZE_SCHEMA}`.`orders_raw`"
@@ -74,11 +83,26 @@ if INGESTION_MODE == "autoloader":
         spark.readStream.format("cloudFiles")
         .option("cloudFiles.format", "csv")
         .option("cloudFiles.schemaLocation", f"{CHECKPOINT_PATH}/schema")
+        .option("cloudFiles.allowOverwrites", "true")
         .option("header", "true")
         .option("mode", "PERMISSIVE")
         .schema(LANDING_SCHEMA)
         .load(LANDING_PATH)
         .withColumn("_source_file", F.col("_metadata.file_path"))
+        .withColumn("_file_mod_time", F.col("_metadata.file_modification_time"))
+        .withColumn("_file_size", F.col("_metadata.file_size"))
+        .withColumn(
+            "_file_fingerprint",
+            F.sha2(
+                F.concat_ws(
+                    "|",
+                    F.col("_metadata.file_path"),
+                    F.col("_metadata.file_modification_time").cast("string"),
+                    F.col("_metadata.file_size").cast("string"),
+                ),
+                256,
+            ),
+        )
         .withColumn("_batch_id", F.lit(BATCH_ID))
         .withColumn("_ingested_at", F.current_timestamp())
     )
@@ -102,14 +126,37 @@ else:
 
     bronze_df = (
         raw_df.withColumn("_source_file", F.col("_metadata.file_path"))
+        .withColumn("_file_mod_time", F.col("_metadata.file_modification_time"))
+        .withColumn("_file_size", F.col("_metadata.file_size"))
+        .withColumn(
+            "_file_fingerprint",
+            F.sha2(
+                F.concat_ws(
+                    "|",
+                    F.col("_metadata.file_path"),
+                    F.col("_metadata.file_modification_time").cast("string"),
+                    F.col("_metadata.file_size").cast("string"),
+                ),
+                256,
+            ),
+        )
         .withColumn("_batch_id", F.lit(BATCH_ID))
         .withColumn("_ingested_at", F.current_timestamp())
     )
 
-    # Idempotencia por archivo: evitar re-ingestar archivos ya registrados en Bronze
+    # Idempotencia por archivo + huella de contenido (path + modification_time + size):
+    # omite archivos sin cambios pero sí ingesta archivos sobrescritos/modificados en el mismo path.
     if spark.catalog.tableExists(BRONZE_TABLE):
-        already_ingested = spark.table(BRONZE_TABLE).select("_source_file").distinct()
-        bronze_df = bronze_df.join(already_ingested, on="_source_file", how="left_anti")
+        already_ingested = (
+            spark.table(BRONZE_TABLE)
+            .select("_source_file", "_file_fingerprint")
+            .distinct()
+        )
+        bronze_df = bronze_df.join(
+            already_ingested,
+            on=["_source_file", "_file_fingerprint"],
+            how="left_anti",
+        )
 
     (
         bronze_df.write.format("delta")

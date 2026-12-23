@@ -95,3 +95,41 @@ def test_medallion_handles_all_invalid_first_batch_and_all_cancelled_gold(tmp_pa
     assert r_can.gold_daily_rows == 0
     assert r_can.gold_category_rows == 0
     assert r_can.gold_completed_revenue == 0.0
+
+
+def test_silver_merge_does_not_overwrite_newer_order_with_stale_event(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+
+    newer_csv = tmp_path / "newer.csv"
+    newer_csv.write_text(
+        "order_id,order_date,customer_id,customer_email,product_id,category,channel,region,quantity,unit_price,discount_pct,status\n"
+        "LK-STALE-1,2025-02-15,C-1,a@b.com,SKU-1,home,web,AMBA,5,100.00,0,COMPLETED\n",
+        encoding="utf-8",
+    )
+    run_medallion_pipeline(cfg, batch_files=[newer_csv], run_optimize=False)
+
+    # Llega tarde una versión más antigua (order_date anterior) para el mismo order_id -> NO debe sobrescribir
+    older_csv = tmp_path / "older.csv"
+    older_csv.write_text(
+        "order_id,order_date,customer_id,customer_email,product_id,category,channel,region,quantity,unit_price,discount_pct,status\n"
+        "LK-STALE-1,2025-02-01,C-1,a@b.com,SKU-1,home,web,AMBA,1,100.00,0,CANCELLED\n",
+        encoding="utf-8",
+    )
+    run_medallion_pipeline(cfg, batch_files=[older_csv], run_optimize=False)
+
+    silver_df = DeltaTable(str(cfg.lakehouse_root_dir / "silver" / "orders")).to_pandas(engine="datafusion")
+    row = silver_df.loc[silver_df["order_id"] == "LK-STALE-1"].iloc[0]
+    assert int(row["quantity"]) == 5
+    assert str(row["status"]) == "COMPLETED"
+    assert str(row["order_date"]) == "2025-02-15"
+
+
+def test_databricks_notebooks_handle_file_fingerprint_null_status_and_deterministic_dedup() -> None:
+    nb1 = (PROJECT_ROOT / "notebooks" / "01_bronze_ingestion.py").read_text(encoding="utf-8")
+    nb2 = (PROJECT_ROOT / "notebooks" / "02_silver_cleaning.py").read_text(encoding="utf-8")
+
+    assert "_file_fingerprint" in nb1
+    assert 'on=["_source_file", "_file_fingerprint"]' in nb1
+    assert 'F.col("status_clean").isNull() | ~F.col("status_clean").isin("COMPLETED", "CANCELLED")' in nb2
+    assert 'F.col("_source_file").desc()' in nb2
+    assert "s.order_date > t.order_date" in nb2
