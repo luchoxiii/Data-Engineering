@@ -1,6 +1,0 @@
-# Dependencias core Data Warehouse Kimball (Pandas + NumPy + PostgreSQL) y tests
-pandas>=2.2.0,<3.0.0
-numpy>=1.26.0,<3.0.0
-psycopg[binary]>=3.1.18,<4.0.0
-python-dotenv>=1.0.1,<2.0.0
-pytest>=8.0.0,<10.0.0
