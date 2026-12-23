@@ -108,13 +108,67 @@ def test_export_records_to_bigquery_with_mock_client(tmp_path: Path) -> None:
         offline_fixture=cfg.sample_responses_dir / "weather_open_meteo.json"
     )
     mock_bq = MagicMock()
-    mock_bq.insert_rows_json.return_value = []
+    bq_cfg = BigQueryConfig(enabled=True, project_id="demo-proj", dataset="ds", table="tbl", location="EU")
 
-    bq_cfg = BigQueryConfig(enabled=True, project_id="demo-proj", dataset="ds", table="tbl")
-    exported = export_records_to_bigquery(weather.records, bq_cfg, client=mock_bq)
+    # Pasar registros duplicados en el lote -> debe deduplicar por record_id y ejecutar Staging + MERGE idempotente
+    duplicated_batch = [*weather.records, weather.records[0]]
+    exported = export_records_to_bigquery(duplicated_batch, bq_cfg, client=mock_bq)
 
     assert exported == 2
-    mock_bq.insert_rows_json.assert_called_once()
+    mock_bq.create_dataset.assert_called_once()
+    created_ds = mock_bq.create_dataset.call_args.args[0]
+    assert getattr(created_ds, "location", None) == "EU"
+    mock_bq.load_table_from_json.assert_called_once()
+    staged_rows, staged_table_id = mock_bq.load_table_from_json.call_args.args
+    assert mock_bq.load_table_from_json.call_args.kwargs.get("location") == "EU"
+    assert len(staged_rows) == 2
+    assert staged_table_id.startswith("demo-proj.ds._stg_tbl_")
+    mock_bq.query.assert_called_once()
+    merge_sql = mock_bq.query.call_args.args[0]
+    assert mock_bq.query.call_args.kwargs.get("location") == "EU"
+    assert "MERGE `demo-proj.ds.tbl` AS T" in merge_sql
+    assert "ON T.record_id = S.record_id" in merge_sql
+    assert "WHEN MATCHED THEN" in merge_sql
+    assert "WHEN NOT MATCHED THEN" in merge_sql
+    mock_bq.delete_table.assert_called_once_with(staged_table_id, not_found_ok=True)
+    mock_bq.insert_rows_json.assert_not_called()
+
+
+def test_zero_record_api_response_marked_as_failed_and_isolated(tmp_path: Path) -> None:
+    from multi_api.models import ConnectorExtractResult
+
+    cfg = _make_config(tmp_path)
+    samples = cfg.sample_responses_dir
+
+    class EmptyAPIConnector:
+        source_api = "empty_api"
+        endpoint = "https://dummyjson.com/empty"
+
+        def fetch_and_normalize(self, client=None, offline_fixture=None):
+            return ConnectorExtractResult(
+                source_api=self.source_api,
+                endpoint=self.endpoint,
+                records=[],
+                pages_fetched=1,
+            )
+
+    connectors = [
+        (WeatherAPIConnector(cfg.weather_url), samples / "weather_open_meteo.json"),
+        (EmptyAPIConnector(), None),
+    ]
+    summary = run_multi_api_ingestion(cfg, offline_mode=True, connectors=connectors)
+    assert summary.sources_succeeded == 1
+    assert summary.sources_failed == 1
+    assert summary.total_records_loaded == 2
+
+    with sqlite3.connect(cfg.sqlite_db_path) as conn:
+        rows = dict(
+            conn.execute(
+                "SELECT source_api, status FROM ingestion_runs WHERE run_id = ?",
+                (summary.run_id,),
+            ).fetchall()
+        )
+    assert rows == {"open_meteo_weather": "SUCCESS", "empty_api": "FAILED"}
 
 
 def test_fx_connector_skips_invalid_rates_and_cli_handles_config_errors(tmp_path: Path) -> None:

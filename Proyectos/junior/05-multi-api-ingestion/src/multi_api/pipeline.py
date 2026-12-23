@@ -101,28 +101,51 @@ def run_multi_api_ingestion(
                     client=client,
                     offline_fixture=fixture_path if offline_mode else None,
                 )
-                loaded = repo.upsert_records(extract_res.records)
-                all_loaded_records.extend(extract_res.records)
                 finished_dt = datetime.now(timezone.utc)
-                status = IngestionRunStatus(
-                    run_id=run_id,
-                    source_api=connector.source_api,
-                    endpoint=connector.endpoint,
-                    status="SUCCESS",
-                    pages_fetched=extract_res.pages_fetched,
-                    records_extracted=len(extract_res.records),
-                    records_loaded=loaded,
-                    started_at=started_dt.isoformat(),
-                    finished_at=finished_dt.isoformat(),
-                    duration_seconds=round((finished_dt - started_dt).total_seconds(), 3),
-                )
-                logger.info(
-                    "API OK | source=%s | páginas=%d | cargados=%d | duración=%.3fs",
-                    status.source_api,
-                    status.pages_fetched,
-                    status.records_loaded,
-                    status.duration_seconds,
-                )
+                if not extract_res.records:
+                    status = IngestionRunStatus(
+                        run_id=run_id,
+                        source_api=connector.source_api,
+                        endpoint=connector.endpoint,
+                        status="FAILED",
+                        pages_fetched=extract_res.pages_fetched,
+                        records_extracted=0,
+                        records_loaded=0,
+                        started_at=started_dt.isoformat(),
+                        finished_at=finished_dt.isoformat(),
+                        duration_seconds=round((finished_dt - started_dt).total_seconds(), 3),
+                        error_message=(
+                            f"EmptyExtractionError: La API '{connector.source_api}' devolvió 0 registros válidos."
+                        ),
+                    )
+                    logger.error(
+                        "API SIN REGISTROS (marcada FAILED y aislada) | source=%s | páginas=%d",
+                        status.source_api,
+                        status.pages_fetched,
+                    )
+                else:
+                    loaded = repo.upsert_records(extract_res.records)
+                    all_loaded_records.extend(extract_res.records)
+                    finished_dt = datetime.now(timezone.utc)
+                    status = IngestionRunStatus(
+                        run_id=run_id,
+                        source_api=connector.source_api,
+                        endpoint=connector.endpoint,
+                        status="SUCCESS",
+                        pages_fetched=extract_res.pages_fetched,
+                        records_extracted=len(extract_res.records),
+                        records_loaded=loaded,
+                        started_at=started_dt.isoformat(),
+                        finished_at=finished_dt.isoformat(),
+                        duration_seconds=round((finished_dt - started_dt).total_seconds(), 3),
+                    )
+                    logger.info(
+                        "API OK | source=%s | páginas=%d | cargados=%d | duración=%.3fs",
+                        status.source_api,
+                        status.pages_fetched,
+                        status.records_loaded,
+                        status.duration_seconds,
+                    )
             except Exception as exc:
                 finished_dt = datetime.now(timezone.utc)
                 status = IngestionRunStatus(

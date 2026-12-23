@@ -150,3 +150,21 @@ def test_owasp_a10_fail_closed_when_allowed_hosts_empty_and_bq_validation() -> N
 
     with pytest.raises(ValueError, match="BQ_TABLE inválido"):
         BigQueryConfig(enabled=True, project_id="valid-proj-1", dataset="ds", table="tbl; DROP")
+
+
+@pytest.mark.parametrize(
+    "private_ip",
+    [
+        "127.0.0.1",
+        "10.0.0.5",
+        "169.254.169.254",
+        "192.168.1.10",
+        "::ffff:127.0.0.1",
+    ],
+)
+def test_owasp_a10_blocks_private_ip_even_when_in_allowlist(private_ip: str) -> None:
+    """CWE-918: incluso si una IP privada figura en ALLOWED_API_HOSTS, debe bloquearse siempre."""
+    url = f"https://[{private_ip}]/internal" if ":" in private_ip else f"https://{private_ip}/internal"
+    permissive_allowlist = frozenset({private_ip})
+    with pytest.raises(SecurityValidationError, match="interna/restringida bloqueada"):
+        validate_endpoint_url(url, permissive_allowlist)

@@ -73,6 +73,8 @@ class BigQueryConfig:
         for fname, val in (("BQ_DATASET", self.dataset), ("BQ_TABLE", self.table)):
             if not BQ_IDENTIFIER_RE.match(val):
                 raise ValueError(f"{fname} inválido: '{val}'")
+        if not self.location or not re.match(r"^[A-Za-z0-9_-]{2,40}$", self.location):
+            raise ValueError(f"BQ_LOCATION/GCP_LOCATION inválido: '{self.location}'")
 
 
 @dataclass(frozen=True)

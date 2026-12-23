@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
+import uuid
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from typing import Any, Iterator
@@ -223,42 +225,146 @@ class UnifiedMetricsRepository:
                 return {str(src): int(cnt) for src, cnt in cur.fetchall()}
 
 
+SAFE_BQ_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{2,62}$")
+SAFE_BQ_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+BIGQUERY_MERGE_SQL_TEMPLATE = """
+MERGE `__TARGET_TABLE__` AS T
+USING `__STAGING_TABLE__` AS S
+ON T.record_id = S.record_id
+WHEN MATCHED THEN
+  UPDATE SET
+    source_api      = S.source_api,
+    endpoint        = S.endpoint,
+    entity_type     = S.entity_type,
+    entity_key      = S.entity_key,
+    metric_name     = S.metric_name,
+    metric_value    = S.metric_value,
+    unit            = S.unit,
+    event_timestamp = S.event_timestamp,
+    extracted_at    = S.extracted_at,
+    payload_json    = S.payload_json
+WHEN NOT MATCHED THEN
+  INSERT (
+    record_id, source_api, endpoint, entity_type, entity_key,
+    metric_name, metric_value, unit, event_timestamp, extracted_at, payload_json
+  )
+  VALUES (
+    S.record_id, S.source_api, S.endpoint, S.entity_type, S.entity_key,
+    S.metric_name, S.metric_value, S.unit, S.event_timestamp, S.extracted_at, S.payload_json
+  )
+"""
+
+
 def export_records_to_bigquery(
     records: list[UnifiedRecord],
     bq_config: BigQueryConfig,
     client: Any = None,
 ) -> int:
-    """Exporta registros normalizados hacia BigQuery asegurando dataset y tabla destino (evita 404)."""
+    """Exporta registros a BigQuery de forma estrictamente idempotente vía tabla staging + SQL MERGE en record_id."""
     if not records:
         return 0
+    if (
+        not SAFE_BQ_PROJECT_RE.match(bq_config.project_id)
+        or not SAFE_BQ_IDENT_RE.match(bq_config.dataset)
+        or not SAFE_BQ_IDENT_RE.match(bq_config.table)
+    ):
+        raise ValueError(
+            "Identificador BigQuery inválido (CWE-89): verifique project_id, dataset y table."
+        )
+
+    # Deduplicar por record_id conservando la extracción más reciente antes de enviar a BigQuery
+    dedup_by_id: dict[str, UnifiedRecord] = {}
+    for rec in records:
+        prev = dedup_by_id.get(rec.record_id)
+        if prev is None or rec.extracted_at >= prev.extracted_at:
+            dedup_by_id[rec.record_id] = rec
+    rows = [asdict(r) for r in dedup_by_id.values()]
+
     dataset_id = f"{bq_config.project_id}.{bq_config.dataset}"
     table_id = f"{dataset_id}.{bq_config.table}"
+    staging_table_id = f"{dataset_id}._stg_{bq_config.table}_{uuid.uuid4().hex[:12]}"
+
+    class _FallbackDatasetSpec:
+        """Representación mínima compatible con google.cloud.bigquery.Dataset para clientes mock."""
+
+        def __init__(self, full_dataset_id: str, location: str) -> None:
+            self.dataset_id = full_dataset_id
+            self.location = location
+
+    schema: Any = None
+    job_config: Any = None
+    bq_mod: Any = None
+    try:
+        from google.cloud import bigquery as _bigquery
+
+        bq_mod = _bigquery
+    except ImportError:
+        bq_mod = None
+
     if client is None:
-        from google.cloud import bigquery
+        if bq_mod is None:
+            raise ImportError(
+                "google-cloud-bigquery no está instalado. Instálelo para exportar a BigQuery."
+            )
+        client = bq_mod.Client(project=bq_config.project_id, location=bq_config.location)
 
-        client = bigquery.Client(project=bq_config.project_id)
-        ds = bigquery.Dataset(dataset_id)
-        ds.location = bq_config.location
+    # Crear/verificar dataset respetando siempre bq_config.location (tanto con cliente real como inyectado)
+    if hasattr(client, "create_dataset"):
+        if bq_mod is not None:
+            ds: Any = bq_mod.Dataset(dataset_id)
+            ds.location = bq_config.location
+        else:
+            ds = _FallbackDatasetSpec(dataset_id, bq_config.location)
         client.create_dataset(ds, exists_ok=True)
-        schema = [
-            bigquery.SchemaField("record_id", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("source_api", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("endpoint", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("entity_type", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("entity_key", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("metric_name", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("metric_value", "FLOAT64", mode="REQUIRED"),
-            bigquery.SchemaField("unit", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("event_timestamp", "TIMESTAMP", mode="REQUIRED"),
-            bigquery.SchemaField("extracted_at", "TIMESTAMP", mode="REQUIRED"),
-            bigquery.SchemaField("payload_json", "STRING", mode="REQUIRED"),
-        ]
-        tbl = bigquery.Table(table_id, schema=schema)
-        client.create_table(tbl, exists_ok=True)
 
-    rows = [asdict(r) for r in records]
-    errors = client.insert_rows_json(table_id, rows)
+    if bq_mod is not None:
+        schema = [
+            bq_mod.SchemaField("record_id", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("source_api", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("endpoint", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("entity_type", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("entity_key", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("metric_name", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("metric_value", "FLOAT64", mode="REQUIRED"),
+            bq_mod.SchemaField("unit", "STRING", mode="REQUIRED"),
+            bq_mod.SchemaField("event_timestamp", "TIMESTAMP", mode="REQUIRED"),
+            bq_mod.SchemaField("extracted_at", "TIMESTAMP", mode="REQUIRED"),
+            bq_mod.SchemaField("payload_json", "STRING", mode="REQUIRED"),
+        ]
+        if hasattr(client, "create_table"):
+            tbl = bq_mod.Table(table_id, schema=schema)
+            client.create_table(tbl, exists_ok=True)
+        job_config = bq_mod.LoadJobConfig(
+            schema=schema,
+            write_disposition=bq_mod.WriteDisposition.WRITE_TRUNCATE,
+        )
+
+    # Ruta principal idempotente: Staging LoadJob (WRITE_TRUNCATE) + MERGE por record_id + borrado de staging
+    if hasattr(client, "load_table_from_json") and hasattr(client, "query"):
+        try:
+            load_kwargs: dict[str, Any] = {"location": bq_config.location}
+            if job_config is not None:
+                load_kwargs["job_config"] = job_config
+            load_job = client.load_table_from_json(rows, staging_table_id, **load_kwargs)
+            load_job.result()
+
+            merge_sql = (
+                BIGQUERY_MERGE_SQL_TEMPLATE.replace("__TARGET_TABLE__", table_id)
+                .replace("__STAGING_TABLE__", staging_table_id)
+            )
+            merge_job = client.query(merge_sql, location=bq_config.location)
+            merge_job.result()
+        finally:
+            if hasattr(client, "delete_table"):
+                client.delete_table(staging_table_id, not_found_ok=True)
+
+        logger.info("MERGE idempotente completado en BigQuery: %d registros (%s).", len(rows), table_id)
+        return len(rows)
+
+    # Fallback para clientes streaming mínimos: usar row_ids=record_id para deduplicación best-effort
+    row_ids = [r["record_id"] for r in rows]
+    errors = client.insert_rows_json(table_id, rows, row_ids=row_ids)
     if errors:
         raise RuntimeError(f"Errores insertando en BigQuery ({table_id}): {errors[:3]}")
-    logger.info("Exportados %d registros a BigQuery (%s).", len(rows), table_id)
+    logger.info("Exportados %d registros a BigQuery con row_ids (%s).", len(rows), table_id)
     return len(rows)

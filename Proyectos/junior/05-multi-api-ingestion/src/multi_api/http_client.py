@@ -118,14 +118,16 @@ def validate_endpoint_url(
         raise SecurityValidationError("La URL del endpoint no contiene hostname válido.")
 
     # Bloquea direcciones IP directas privadas, loopback, link-local, unspecified e IPv4-mapped IPv6
+    # Nota: el chequeo va FUERA de `except ValueError` porque SecurityValidationError hereda de ValueError.
     try:
         ip = ipaddress.ip_address(hostname)
-        if _is_forbidden_ip(ip):
-            raise SecurityValidationError(
-                f"[OWASP A10] Dirección IP interna/restringida bloqueada (anti-SSRF): '{hostname}'"
-            )
     except ValueError:
-        pass  # Es un nombre DNS, se valida contra allowlist abajo
+        ip = None  # Es un nombre DNS, se valida contra allowlist abajo
+
+    if ip is not None and _is_forbidden_ip(ip):
+        raise SecurityValidationError(
+            f"[OWASP A10] Dirección IP interna/restringida bloqueada (anti-SSRF): '{hostname}'"
+        )
 
     if hostname in BLOCKED_INTERNAL_HOSTS:
         raise SecurityValidationError(
