@@ -93,3 +93,110 @@ def test_transform_rejects_infinity_unit_price(tmp_path: Path) -> None:
     result = transform_raw_to_parquet(storage)
     assert result.rows_valid == 0
     assert "invalid_unit_price" in result.quarantine_df.iloc[0]["rejection_reason"]
+
+
+def test_transform_preserves_previous_processed_data_on_write_failure(
+    tmp_path: Path, project_source_dir: Path
+) -> None:
+    import pytest
+
+    storage = LocalStorageBackend(tmp_path / "lake")
+    ingest_to_raw(project_source_dir, storage, ingestion_date=date(2025, 2, 28))
+    first = transform_raw_to_parquet(storage)
+    assert len(first.parquet_keys) == 6
+    initial_snapshot = {k: storage.download_bytes(k) for k in first.parquet_keys}
+
+    # Simular fallo de escritura al subir el segundo archivo Parquet en la re-ejecución
+    orig_upload = storage.upload_bytes
+    calls = {"n": 0}
+
+    def flaky_upload(key: str, data: bytes, content_type: str | None = None) -> str:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("Simulated transient storage failure mid-write")
+        return orig_upload(key, data, content_type=content_type)
+
+    storage.upload_bytes = flaky_upload  # type: ignore[method-assign]
+    with pytest.raises(OSError, match="Simulated transient storage failure"):
+        transform_raw_to_parquet(storage)
+
+    # Todas las particiones previas siguen presentes (nunca se borró antes de terminar de escribir)
+    after_keys = set(storage.list_keys("processed/orders"))
+    assert set(initial_snapshot.keys()).issubset(after_keys)
+    # También verifica que precios < 0.005 que redondearían a 0.00 son enviados a cuarentena
+    storage.upload_bytes = orig_upload  # type: ignore[method-assign]
+    storage.delete_prefix("raw/orders")
+    storage.upload_bytes(
+        "raw/orders/ingestion_date=2025-03-02/subcent.csv",
+        b"order_id,order_date,customer_id,product_id,product_name,category,channel,quantity,unit_price,currency\n"
+        b"ORD-ZERO,2025-03-02,C-1,SKU-1,Tiny,home,web,1,0.004,USD\n",
+    )
+    res_sub = transform_raw_to_parquet(storage)
+    assert res_sub.rows_valid == 0
+    assert "invalid_unit_price" in res_sub.quarantine_df.iloc[0]["rejection_reason"]
+    assert storage.list_keys("processed/orders") == []
+
+
+def test_transform_parses_multiline_pretty_printed_json_objects(tmp_path: Path) -> None:
+    import json
+
+    storage = LocalStorageBackend(tmp_path / "lake")
+    # 1) Un solo objeto JSON formateado en varias líneas (pretty-printed)
+    single_pretty = json.dumps(
+        {
+            "order_id": "ORD-ML-1",
+            "order_date": "2025-03-05",
+            "customer_id": "C-10",
+            "product_id": "SKU-10",
+            "product_name": "Lamp",
+            "category": "home",
+            "channel": "web",
+            "quantity": 2,
+            "unit_price": 25.5,
+            "currency": "USD",
+        },
+        indent=2,
+    ).encode("utf-8")
+    # 2) Múltiples objetos JSON pretty-printed concatenados en el mismo archivo
+    multi_pretty = (
+        json.dumps(
+            {
+                "order_id": "ORD-ML-2",
+                "order_date": "2025-03-06",
+                "customer_id": "C-11",
+                "product_id": "SKU-11",
+                "product_name": "Desk",
+                "category": "home",
+                "channel": "app",
+                "quantity": 1,
+                "unit_price": 199.99,
+                "currency": "USD",
+            },
+            indent=2,
+        )
+        + "\n\n"
+        + json.dumps(
+            {
+                "order_id": "ORD-ML-3",
+                "order_date": "2025-03-07",
+                "customer_id": "C-12",
+                "product_id": "SKU-12",
+                "product_name": "Chair",
+                "category": "home",
+                "channel": "web",
+                "quantity": 3,
+                "unit_price": 80.0,
+                "currency": "USD",
+            },
+            indent=2,
+        )
+    ).encode("utf-8")
+
+    storage.upload_bytes("raw/orders/ingestion_date=2025-03-07/single_pretty.json", single_pretty)
+    storage.upload_bytes("raw/orders/ingestion_date=2025-03-07/multi_pretty.json", multi_pretty)
+
+    result = transform_raw_to_parquet(storage)
+    assert result.rows_read == 3
+    assert result.rows_valid == 3
+    assert result.rows_quarantined == 0
+    assert len(result.parquet_keys) == 1

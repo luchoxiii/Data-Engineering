@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+import hashlib
 from pathlib import Path
 
 from gcp_data_lake.logger import get_logger
@@ -15,6 +16,15 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({".csv", ".json"})
 
 class IngestError(Exception):
     """Error lanzado cuando no hay archivos válidos para ingerir en la zona raw."""
+
+
+def _file_sha256_prefix(file_path: Path, length: int = 12) -> str:
+    """Calcula un prefijo SHA-256 determinístico del contenido para evitar sobrescrituras en raw/."""
+    hasher = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()[:length]
 
 
 def discover_source_files(source_path: Path) -> list[Path]:
@@ -43,7 +53,12 @@ def ingest_to_raw(
     ingestion_date: date | None = None,
     max_file_size_mb: int = 100,
 ) -> list[str]:
-    """Sube archivos CSV/JSON sin modificar a `raw/orders/ingestion_date=YYYY-MM-DD/`."""
+    """Sube archivos CSV/JSON sin modificar a `raw/orders/ingestion_date=YYYY-MM-DD/`.
+
+    Incluye un sufijo SHA-256 del contenido para que dos archivos distintos con el mismo
+    nombre y fecha no se sobrescriban entre sí, preservando idempotencia si se reingesta
+    exactamente el mismo archivo.
+    """
     files = discover_source_files(source_path)
     dt = ingestion_date or date.today()
     max_bytes = max_file_size_mb * 1024 * 1024
@@ -54,7 +69,9 @@ def ingest_to_raw(
             raise IngestError(
                 f"El archivo '{local_file.name}' excede el límite permitido de {max_file_size_mb} MB."
             )
-        key = f"{raw_prefix.strip('/')}/orders/ingestion_date={dt.isoformat()}/{local_file.name}"
+        digest = _file_sha256_prefix(local_file)
+        versioned_name = f"{local_file.stem}_{digest}{local_file.suffix.lower()}"
+        key = f"{raw_prefix.strip('/')}/orders/ingestion_date={dt.isoformat()}/{versioned_name}"
         uri = storage.upload_file(key, local_file)
         uploaded_keys.append(key)
         logger.info("Ingestado en zona raw: %s -> %s", local_file.name, uri)

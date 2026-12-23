@@ -1,6 +1,8 @@
-pyarrow>=16.0.0
-pandas>=2.2.0
-python-dotenv>=1.0.1
-google-cloud-storage>=2.16.0
-google-cloud-bigquery>=3.20.0
-pytest>=8.0.0
+# Dependencias core Data Lake (PyArrow Parquet + Pandas + NumPy + GCP) y tests
+pyarrow>=16.0.0,<20.0.0
+pandas>=2.2.0,<3.0.0
+numpy>=1.26.0,<3.0.0
+python-dotenv>=1.0.1,<2.0.0
+google-cloud-storage>=2.16.0,<3.0.0
+google-cloud-bigquery>=3.20.0,<4.0.0
+pytest>=8.0.0,<10.0.0

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import uuid
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
@@ -43,6 +45,9 @@ class StorageBackend(Protocol):
     def list_keys(self, prefix: str) -> list[str]:
         ...
 
+    def delete_key(self, key: str) -> bool:
+        ...
+
     def delete_prefix(self, prefix: str) -> int:
         ...
 
@@ -64,7 +69,14 @@ class LocalStorageBackend:
     def upload_bytes(self, key: str, data: bytes, content_type: str | None = None) -> str:
         dest = self._to_path(key)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+        tmp_dest = dest.parent / f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            tmp_dest.write_bytes(data)
+            os.replace(tmp_dest, dest)
+        except Exception:
+            if tmp_dest.exists():
+                tmp_dest.unlink(missing_ok=True)
+            raise
         return str(dest)
 
     def upload_file(self, key: str, local_path: Path) -> str:
@@ -86,6 +98,20 @@ class LocalStorageBackend:
             if p.is_file()
         ]
         return sorted(keys)
+
+    def delete_key(self, key: str) -> bool:
+        target = self._to_path(key)
+        if not target.exists() or not target.is_file():
+            return False
+        target.unlink()
+        parent = target.parent
+        while parent != self.root_dir and parent.exists():
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        return True
 
     def delete_prefix(self, prefix: str) -> int:
         target = self._to_path(prefix)
@@ -129,6 +155,14 @@ class GCSStorageBackend:
         safe_prefix = validate_object_key(prefix).rstrip("/") + "/"
         blobs = self.client.list_blobs(self.bucket_name, prefix=safe_prefix)
         return sorted(blob.name for blob in blobs if not blob.name.endswith("/"))
+
+    def delete_key(self, key: str) -> bool:
+        safe_key = validate_object_key(key)
+        blob = self.bucket.blob(safe_key)
+        if hasattr(blob, "exists") and not blob.exists():
+            return False
+        blob.delete()
+        return True
 
     def delete_prefix(self, prefix: str) -> int:
         safe_prefix = validate_object_key(prefix).rstrip("/") + "/"

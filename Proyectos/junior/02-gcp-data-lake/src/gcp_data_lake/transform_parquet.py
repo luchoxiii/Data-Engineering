@@ -97,6 +97,50 @@ class ParquetTransformResult:
     quarantine_df: pd.DataFrame
 
 
+def _parse_json_records(text: str, key: str) -> list[dict[str, object]]:
+    """Parsea JSON en arreglo, objeto único (multilínea/pretty-printed) o JSONL/objetos concatenados."""
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        # Soporta JSONL/NDJSON y múltiples objetos JSON pretty-printed en varias líneas
+        decoder = json.JSONDecoder()
+        records: list[dict[str, object]] = []
+        idx = 0
+        length = len(text)
+        try:
+            while idx < length:
+                while idx < length and text[idx].isspace():
+                    idx += 1
+                if idx >= length:
+                    break
+                obj, next_idx = decoder.raw_decode(text, idx)
+                if not isinstance(obj, dict):
+                    raise ValueError(
+                        f"Elemento JSON no es un objeto en '{key}' (posición {idx})."
+                    )
+                records.append(obj)
+                idx = next_idx
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise ValueError(
+                f"JSON malformado o demasiado profundo (CWE-674) en '{key}': {type(exc).__name__}"
+            ) from exc
+        return records
+    except RecursionError as exc:
+        raise ValueError(
+            f"JSON malformado o demasiado profundo (CWE-674) en '{key}': {type(exc).__name__}"
+        ) from exc
+
+    if isinstance(parsed, dict):
+        return [parsed]
+    if isinstance(parsed, list):
+        if not all(isinstance(item, dict) for item in parsed):
+            raise ValueError(f"Todos los elementos del arreglo JSON en '{key}' deben ser objetos.")
+        return parsed
+    raise ValueError(f"Estructura JSON no soportada en '{key}': se esperaba objeto o arreglo de objetos.")
+
+
 def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
     filename = Path(key).name
     suffix = Path(key).suffix.lower()
@@ -104,8 +148,18 @@ def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
     if suffix == ".csv":
         if not raw_bytes.strip():
             return pd.DataFrame(columns=[*REQUIRED_COLUMNS, "source_format", "source_file"])
-        raw_header = next(csv.reader(io.StringIO(raw_bytes.decode("utf-8-sig"))), None)
+        reader = csv.reader(io.StringIO(raw_bytes.decode("utf-8-sig")))
+        raw_header = next(reader, None)
         if raw_header:
+            expected_cols = len(raw_header)
+            for line_no, row in enumerate(reader, start=2):
+                if not row or not any(cell.strip() for cell in row):
+                    continue
+                if len(row) > expected_cols:
+                    raise ValueError(
+                        f"El objeto CSV '{key}' contiene columnas sobrantes en la fila "
+                        f"{line_no} (esperadas={expected_cols}, encontradas={len(row)})."
+                    )
             norm_hdr = [c.strip().lower() for c in raw_header]
             seen_hdr: set[str] = set()
             dup_hdr = sorted({c for c in norm_hdr if c in seen_hdr or seen_hdr.add(c)})
@@ -116,20 +170,13 @@ def _read_raw_object(key: str, raw_bytes: bytes) -> pd.DataFrame:
             dtype=str,
             encoding="utf-8-sig",
             keep_default_na=True,
+            index_col=False,
+            on_bad_lines="error",
         )
         source_format = "csv"
     elif suffix == ".json":
         text = raw_bytes.decode("utf-8-sig").strip()
-        if not text:
-            records = []
-        else:
-            try:
-                if text.startswith("["):
-                    records = json.loads(text)
-                else:
-                    records = [json.loads(line) for line in text.splitlines() if line.strip()]
-            except (json.JSONDecodeError, RecursionError) as exc:
-                raise ValueError(f"JSON malformado o demasiado profundo (CWE-674) en '{key}': {type(exc).__name__}") from exc
+        records = _parse_json_records(text, key)
 
         if not records:
             empty = pd.DataFrame(columns=[*REQUIRED_COLUMNS, "source_format", "source_file"])
@@ -192,6 +239,7 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     )
     quantity_num = pd.to_numeric(df["quantity"], errors="coerce")
     unit_price_num = pd.to_numeric(df["unit_price"], errors="coerce")
+    unit_price_rounded = unit_price_num.round(2)
 
     reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
 
@@ -213,7 +261,10 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
         "invalid_quantity",
     )
     _add_reason(
-        unit_price_num.isna() | ~np.isfinite(unit_price_num) | (unit_price_num <= 0),
+        unit_price_num.isna()
+        | ~np.isfinite(unit_price_num)
+        | (unit_price_num <= 0)
+        | (unit_price_rounded <= 0),
         "invalid_unit_price",
     )
 
@@ -225,7 +276,7 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     valid_df = df.loc[~invalid_mask].copy()
     valid_df["order_date"] = parsed_date.loc[~invalid_mask].dt.date
     valid_df["quantity"] = quantity_num.loc[~invalid_mask].astype("int64")
-    valid_df["unit_price"] = unit_price_num.loc[~invalid_mask].round(2).astype("float64")
+    valid_df["unit_price"] = unit_price_rounded.loc[~invalid_mask].astype("float64")
     valid_df["total_amount"] = (valid_df["quantity"] * valid_df["unit_price"]).round(2)
     valid_df["order_year"] = parsed_date.loc[~invalid_mask].dt.year.astype("int64")
     valid_df["order_month"] = parsed_date.loc[~invalid_mask].dt.month.astype("int64")
@@ -266,11 +317,14 @@ def transform_raw_to_parquet(
 
     valid_df, quarantine_df, duplicates_removed = clean_and_validate_orders(raw_df)
 
-    # Limpieza idempotente de particiones previas antes de reescribir el snapshot procesado
+    # Escritura segura en dos fases (nunca borrar datos procesados previos antes de terminar de escribir los nuevos):
+    # 1) Serializar todas las particiones Parquet en memoria (si falla Arrow/Parquet, el snapshot previo queda intacto).
+    # 2) Subir todos los nuevos objetos Parquet atómicamente.
+    # 3) Solo tras completar 100% de las escrituras, eliminar las particiones obsoletas que ya no existen.
     processed_orders_prefix = f"{processed_prefix.strip('/')}/orders"
-    storage.delete_prefix(processed_orders_prefix)
+    existing_keys = set(storage.list_keys(processed_orders_prefix))
 
-    parquet_keys: list[str] = []
+    staged_partitions: list[tuple[str, bytes, int]] = []
     payload_columns = [field.name for field in PARQUET_SCHEMA]
     if not valid_df.empty:
         grouped = valid_df.groupby(list(PARTITION_COLUMNS), sort=True)
@@ -288,9 +342,23 @@ def transform_raw_to_parquet(
                 f"category={category}/order_year={year}/order_month={int(month):02d}/"
                 f"part-00000.parquet"
             )
-            storage.upload_bytes(key, buffer.getvalue(), content_type="application/octet-stream")
-            parquet_keys.append(key)
-            logger.info("Parquet escrito (%d filas): %s", len(group_df), key)
+            staged_partitions.append((key, buffer.getvalue(), len(group_df)))
+
+    parquet_keys: list[str] = []
+    for key, payload_bytes, row_cnt in staged_partitions:
+        storage.upload_bytes(key, payload_bytes, content_type="application/octet-stream")
+        parquet_keys.append(key)
+        logger.info("Parquet escrito (%d filas): %s", row_cnt, key)
+
+    written_set = set(parquet_keys)
+    obsolete_keys = sorted(existing_keys - written_set)
+    for old_key in obsolete_keys:
+        if hasattr(storage, "delete_key"):
+            storage.delete_key(old_key)
+        else:  # pragma: no cover - compatibilidad con backends mock simples
+            storage.delete_prefix(old_key)
+    if obsolete_keys:
+        logger.info("Particiones obsoletas purgadas tras escritura exitosa: %d", len(obsolete_keys))
 
     logger.info(
         "Transformación PyArrow completada: leídas=%d | válidas=%d | cuarentena=%d | duplicados=%d | particiones_parquet=%d",
