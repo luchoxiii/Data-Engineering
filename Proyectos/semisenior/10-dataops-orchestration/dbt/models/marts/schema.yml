@@ -3,22 +3,23 @@ version: 2
 models:
   - name: mart_daily_sales
     description: "Data Mart incremental de ventas diarias por región y categoría, idempotente para backfills."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "bi-governance"
-      classification: "internal_analytics"
-      pii: false
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "bi-governance"
+        classification: "internal_analytics"
+        pii: false
+        retention_days: 730
     columns:
       - name: order_date
-        tests:
+        data_tests:
           - not_null
       - name: region
-        tests:
+        data_tests:
           - not_null
       - name: category
-        tests:
+        data_tests:
           - not_null
       - name: net_revenue
-        tests:
+        data_tests:
           - not_null

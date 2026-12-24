@@ -391,6 +391,9 @@ def test_airflow_dags_import_and_topology_wiring(monkeypatch: pytest.MonkeyPatch
     dbt_cmd = mod_daily.dbt_run.kwargs["bash_command"]
     assert "--project-dir" in dbt_cmd and "--profiles-dir" in dbt_cmd and "--target" in dbt_cmd
     assert "--target-path" in dbt_cmd and "--log-path" in dbt_cmd and "logical_date" in dbt_cmd
+    assert dbt_cmd.index("--log-path") < dbt_cmd.index(" run ")
+    dbt_test_cmd = mod_daily.dbt_test.kwargs["bash_command"]
+    assert dbt_test_cmd.index("--log-path") < dbt_test_cmd.index(" test ")
 
     bf_path = PROJECT_ROOT / "dags" / "retail_backfill_dag.py"
     spec_bf = importlib.util.spec_from_file_location("test_bf_dag_mod", bf_path)
@@ -436,6 +439,7 @@ def test_dag_engine_executes_parallel_branches_and_fan_in() -> None:
 def test_airflow_single_stage_persists_audit_dispatches_webhook_and_rust_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import socket
     import urllib.request
     import dataops_orchestration.security as sec_mod
 
@@ -450,17 +454,23 @@ def test_airflow_single_stage_persists_audit_dispatches_webhook_and_rust_parity(
         def __exit__(self, *_exc: object) -> None:
             return None
 
-    def _fake_urlopen(req: urllib.request.Request, timeout: float = 5.0) -> _FakeResp:
+    def _fake_open(self, req: urllib.request.Request, timeout: float = 5.0) -> _FakeResp:
         sent_webhooks.append((req.full_url, json.loads(req.data.decode("utf-8"))))
         return _FakeResp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _fake_open)
 
     cfg = _make_cfg(tmp_path, alert_webhook_url="https://hooks.example.com/dataops")
     airflow_run_id = "scheduled__2025-03-01T06:00:00+00:00"
     res = run_single_stage(cfg, "metrics", "2025-03-01", run_id=airflow_run_id)
 
     assert res["audit_persisted"] is True
+    assert res["webhook_delivered"] is True
     assert res["run_id"] == "scheduled__2025-03-01T06_00_00_00_00"
     assert len(sent_webhooks) == 1
     assert sent_webhooks[0][0] == "https://hooks.example.com/dataops"
@@ -487,5 +497,202 @@ def test_airflow_single_stage_persists_audit_dispatches_webhook_and_rust_parity(
     assert sec_mod.rust_acceleration_status() == {"portfolio_fast_core": False}
     assert sec_mod.hash_pii_emails_batch(emails) == rs_hashes
     assert sec_mod.sanitize_csv_values_batch(csv_vals) == rs_csv
+
+
+def test_validate_handles_none_bool_cells_and_callback_error_isolated(tmp_path: Path) -> None:
+    from dataops_orchestration.tasks import task_validate_and_quarantine
+
+    cfg = _make_cfg(tmp_path)
+    ctx = {
+        "config": cfg,
+        "logical_date": "2025-03-01",
+        "export_quarantine": True,
+        "raw_rows": [
+            {
+                "order_id": None,
+                "order_date": "2025-03-01",
+                "customer_id": "CUST-1",
+                "customer_email": "a@retail.example",
+                "store_id": "STR-01",
+                "region": "LATAM_SOUTH",
+                "category": "home",
+                "quantity": True,
+                "unit_price": False,
+                "discount_pct": None,
+                "status": "completed",
+                "notes": None,
+            },
+            {
+                "order_id": "DO-OK-1",
+                "order_date": "2025-03-01",
+                "customer_id": "CUST-2",
+                "customer_email": "b@retail.example",
+                "store_id": "STR-01",
+                "region": "LATAM_SOUTH",
+                "category": "home",
+                "quantity": 2,
+                "unit_price": 50.0,
+                "discount_pct": 10.0,
+                "status": "completed",
+                "notes": "ok",
+            },
+        ],
+    }
+    res = task_validate_and_quarantine(ctx)
+    assert res["rows_valid"] == 1
+    assert res["rows_quarantined"] == 1
+
+    # Un fallo en on_failure_callback nunca debe abortar execute_dag ni impedir auditoría
+    def _boom(_ctx: dict) -> None:
+        raise RuntimeError("task boom")
+
+    def _bad_cb(_tr) -> None:
+        raise RuntimeError("webhook callback crash")
+
+    dag_res = execute_dag(
+        "cb_isolated",
+        "run_cb",
+        "2025-03-01",
+        [TaskNode("failing_task", _boom, retries=0)],
+        {},
+        on_failure_callback=_bad_cb,
+    )
+    assert dag_res.status == "FAILED"
+    assert dag_res.task_results[0].status == "FAILED"
+
+
+def test_sla_breach_dispatches_webhook_and_validator_blocks_old_dbt_log_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+    import time
+    import urllib.request
+    from dataops_orchestration.dataops_validator import validate_dataops_artifacts
+
+    sent_codes: list[str] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def _fake_open(self, req: urllib.request.Request, timeout: float = 5.0) -> _FakeResp:
+        sent_codes.append(json.loads(req.data.decode("utf-8"))["alert_code"])
+        return _FakeResp()
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _fake_open)
+
+    cfg = _make_cfg(tmp_path, sla_seconds=0.01, alert_webhook_url="https://hooks.example.com/sla")
+    summary = run_daily_dag(
+        cfg,
+        logical_date="2025-03-02",
+        task_overrides={"extract_orders_batch": lambda c: (time.sleep(0.05), c.setdefault("raw_rows", []))[1]},
+    )
+    assert summary.sla_breached is True
+    assert "SLA_BREACH" in sent_codes
+
+    # Validador debe rechazar dbt run ... --log-path (incompatible con dbt 1.8+)
+    bad_root = tmp_path / "bad_dag_repo"
+    import shutil
+    for sub in ("dags", "dbt", "sql", "scripts", "docs", ".github"):
+        shutil.copytree(PROJECT_ROOT / sub, bad_root / sub)
+    for f in ("compose.yaml", "Containerfile", "Containerfile.airflow", ".env.example"):
+        shutil.copy2(PROJECT_ROOT / f, bad_root / f)
+    dag_f = bad_root / "dags" / "retail_dataops_daily_dag.py"
+    dag_f.write_text(
+        dag_f.read_text(encoding="utf-8").replace("dbt --log-path", "dbt run --log-path"),
+        encoding="utf-8",
+    )
+    val = validate_dataops_artifacts(bad_root)
+    assert not val.passed
+    assert any("--log-path" in e for e in val.errors)
+
+
+def test_timeout_prevents_overlapping_retries_and_webhook_failure_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+    import urllib.error
+    import urllib.request
+    from dataops_orchestration.tasks import _NoRedirectHandler, dispatch_alert_webhook
+
+    # 1. Tarea no cooperativa que sigue activa tras timeout NO debe reintentar solapadamente
+    starts = {"n": 0}
+
+    def stubborn_slow(_: dict) -> None:
+        starts["n"] += 1
+        time.sleep(0.35)
+
+    res = execute_dag(
+        "no_overlap_dag",
+        "run_no_overlap",
+        "2025-03-01",
+        [TaskNode("stubborn", stubborn_slow, retries=3, retry_backoff_ms=0, timeout_seconds=0.05)],
+        {},
+    )
+    assert res.status == "FAILED"
+    assert res.task_results[0].attempts == 1
+    assert starts["n"] == 1
+    assert "solapamiento" in res.task_results[0].error_message
+
+    # 2. Tarea cooperativa que respeta _task_cancel_event sí puede reintentar limpiamente sin solaparse
+    coop_calls = {"n": 0}
+
+    def coop_task(ctx: dict) -> str:
+        coop_calls["n"] += 1
+        if coop_calls["n"] == 1:
+            cancel_ev = ctx["_task_cancel_event"]
+            cancel_ev.wait(timeout=0.5)
+            return "cancelled"
+        return "ok"
+
+    res_coop = execute_dag(
+        "coop_dag",
+        "run_coop",
+        "2025-03-01",
+        [TaskNode("coop", coop_task, retries=1, retry_backoff_ms=0, timeout_seconds=0.04)],
+        {},
+    )
+    assert res_coop.status == "SUCCESS"
+    assert res_coop.task_results[0].attempts == 2
+
+    # 3. _NoRedirectHandler bloquea redirecciones 302 hacia destinos no validados
+    handler = _NoRedirectHandler()
+    req = urllib.request.Request("https://hooks.example.com/alert", method="POST")
+    with pytest.raises(urllib.error.HTTPError, match="Redirección HTTP 302 bloqueada"):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/latest")
+
+    # 4. Fallo de entrega de webhook queda registrado explícitamente (webhook_delivered=False + WEBHOOK_DELIVERY_FAILED)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+
+    def _fail_open(self, _req, timeout: float = 5.0):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _fail_open)
+    assert dispatch_alert_webhook("https://hooks.example.com/fail", {"x": 1}) is False
+
+    cfg = _make_cfg(tmp_path, alert_webhook_url="https://hooks.example.com/fail")
+    stage_res = run_single_stage(cfg, "metrics", "2025-03-01", run_id="run_wh_fail")
+    assert stage_res["webhook_delivered"] is False
+    assert any("WEBHOOK_DELIVERY_FAILED" in a for a in stage_res["alerts_emitted"])
+    with closing(sqlite3.connect(cfg.local_db_path)) as conn:
+        codes = {
+            r[0]
+            for r in conn.execute("SELECT alert_code FROM sla_alerts WHERE run_id = 'run_wh_fail'").fetchall()
+        }
+    assert {"HIGH_QUARANTINE_RATE", "WEBHOOK_DELIVERY_FAILED"}.issubset(codes)
 
 

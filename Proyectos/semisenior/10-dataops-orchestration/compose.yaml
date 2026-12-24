@@ -75,13 +75,13 @@ services:
       - -c
       - >-
         airflow db migrate &&
-        airflow users create
+        (airflow users create
         --username "${AIRFLOW_ADMIN_USER:-admin}"
         --password "${AIRFLOW_ADMIN_PASSWORD:?Definir AIRFLOW_ADMIN_PASSWORD en .env}"
         --firstname DataOps
         --lastname Admin
         --role Admin
-        --email admin@example.local || true
+        --email admin@example.local || true)
     restart: "no"
 
   airflow-webserver:

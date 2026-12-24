@@ -1,3 +1,9 @@
+# Dependencias core DataOps Orchestrator (PyYAML + dotenv) y tests
 python-dotenv>=1.0.1,<2.0.0
 PyYAML>=6.0.1,<7.0.0
 pytest>=8.3.0,<10.0.0
+
+# Extras opcionales PostgreSQL, dbt y Apache Airflow (usados en Containerfile.airflow y Cloud Composer/MWAA)
+# psycopg[binary]>=3.2.0,<4.0.0          # pip install -e ".[postgres]"
+# dbt-postgres>=1.10.0,<2.0.0            # pip install -e ".[dbt]"
+# apache-airflow>=2.10.0,<3.0.0          # pip install -e ".[airflow]"

@@ -115,6 +115,7 @@ def _persist_audit(
                         error_rate_pct, duration_ms, started_utc, finished_utc
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (run_id) DO UPDATE SET
+                        trigger_type = EXCLUDED.trigger_type,
                         status = EXCLUDED.status,
                         rows_read = EXCLUDED.rows_read,
                         rows_valid = EXCLUDED.rows_valid,
@@ -161,11 +162,21 @@ def _persist_audit(
     with closing(open_sqlite_connection(config.local_db_path)) as conn:
         conn.execute(
             """
-            INSERT OR REPLACE INTO dag_run_audit (
+            INSERT INTO dag_run_audit (
                 run_id, dag_id, logical_date, trigger_type, status,
                 rows_read, rows_valid, rows_quarantined, duplicates_removed,
                 error_rate_pct, duration_ms, started_utc, finished_utc
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                trigger_type = excluded.trigger_type,
+                status = excluded.status,
+                rows_read = excluded.rows_read,
+                rows_valid = excluded.rows_valid,
+                rows_quarantined = excluded.rows_quarantined,
+                duplicates_removed = excluded.duplicates_removed,
+                error_rate_pct = excluded.error_rate_pct,
+                duration_ms = excluded.duration_ms,
+                finished_utc = excluded.finished_utc
             """,
             dag_row,
         )
@@ -199,6 +210,7 @@ def _persist_audit(
             )
             ctx.setdefault("alerts_emitted", []).append(f"SLA_BREACH: {sla_msg}")
         conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
 
 def build_daily_tasks(
@@ -308,6 +320,19 @@ def run_daily_dag(
     )
     ctx.setdefault("alerts_emitted", []).extend(failure_alerts)
     _persist_audit(config, dag_res, trigger_type=trigger_type, ctx=ctx)
+    if dag_res.sla_breached and config.alert_webhook_url:
+        sla_msg = f"SLA excedido: {dag_res.duration_ms:.1f}ms > {config.sla_seconds * 1000:.1f}ms"
+        dispatch_alert_webhook(
+            config.alert_webhook_url,
+            {
+                "run_id": run_id,
+                "dag_id": DAG_ID,
+                "logical_date": logical_date,
+                "severity": "CRITICAL",
+                "alert_code": "SLA_BREACH",
+                "message": sla_msg,
+            },
+        )
 
     summary = DailyRunSummary(
         run_id=run_id,

@@ -216,14 +216,14 @@ def _export_quarantine_csv(
     for row in rows:
         masked_row = dict(row)
         masked_row["customer_email"] = mask_email_for_quarantine(row.get("customer_email", ""))
-        sig = tuple(str(masked_row.get(k, "")) for k in fieldnames)
+        sig = tuple("" if masked_row.get(k) is None else str(masked_row.get(k)) for k in fieldnames)
         if sig not in seen:
             seen.add(sig)
             unique_rows.append(masked_row)
 
     safe_cols: dict[str, list[str]] = {}
     for col in fieldnames:
-        raw_col = [str(r.get(col, "")) for r in unique_rows]
+        raw_col = ["" if r.get(col) is None else str(r.get(col)) for r in unique_rows]
         safe_cols[col] = sanitize_csv_values_batch(raw_col)
 
     with out_path.open("w", newline="", encoding="utf-8") as fh:
@@ -257,9 +257,13 @@ def task_extract_orders(ctx: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Columnas faltantes en '{csv_path.name}': {missing}")
 
         raw_rows: list[dict[str, str]] = []
-        for values in header_reader:
+        for row_idx, values in enumerate(header_reader, start=2):
             if not values or all(v.strip() == "" for v in values):
                 continue
+            if len(values) > len(normalized_headers):
+                raise ValueError(
+                    f"Fila {row_idx} en '{csv_path.name}' contiene columnas extra ({len(values)} > {len(normalized_headers)})."
+                )
             cleaned = {
                 col: (values[idx] if idx < len(values) else "")
                 for idx, col in enumerate(normalized_headers)
@@ -271,11 +275,15 @@ def task_extract_orders(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"file": csv_path.name, "size_bytes": size_bytes, "rows_read": len(raw_rows)}
 
 
+def _clean_cell(val: Any) -> str:
+    return "" if val is None else str(val).strip()
+
+
 def task_validate_and_quarantine(ctx: dict[str, Any]) -> dict[str, Any]:
     """Etapa 2: Valida tipos, rangos, sentinels, overflow, deduplica, hashea PII y exporta cuarentena."""
     config: DataOpsConfig = ctx["config"]
     logical_date: str = ctx["logical_date"]
-    raw_rows: list[dict[str, str]] = ctx.get("raw_rows", [])
+    raw_rows: list[dict[str, Any]] = ctx.get("raw_rows", [])
     export_quarantine: bool = bool(ctx.get("export_quarantine", True))
 
     valid_by_id: dict[str, dict[str, Any]] = {}
@@ -284,18 +292,19 @@ def task_validate_and_quarantine(ctx: dict[str, Any]) -> dict[str, Any]:
 
     for row in raw_rows:
         reasons: list[str] = []
-        raw_order_id = row.get("order_id", "").strip()
+        raw_order_id = _clean_cell(row.get("order_id"))
         order_id = raw_order_id.upper()
-        order_date = row.get("order_date", "").strip()
-        raw_cust = row.get("customer_id", "").strip()
+        order_date = _clean_cell(row.get("order_date"))
+        raw_cust = _clean_cell(row.get("customer_id"))
         customer_id = raw_cust.upper()
-        customer_email = row.get("customer_email", "").strip()
-        raw_store = row.get("store_id", "").strip()
+        customer_email = _clean_cell(row.get("customer_email"))
+        raw_store = _clean_cell(row.get("store_id"))
         store_id = raw_store.upper()
-        region = row.get("region", "").strip().upper()
-        category = row.get("category", "").strip().lower()
-        status = row.get("status", "").strip().lower()
-        notes = row.get("notes", "")
+        region = _clean_cell(row.get("region")).upper()
+        category = _clean_cell(row.get("category")).lower()
+        status = _clean_cell(row.get("status")).lower()
+        raw_notes = row.get("notes")
+        notes = "" if raw_notes is None else str(raw_notes)
 
         if is_null_sentinel(raw_order_id) or len(order_id) > 64:
             reasons.append("invalid_order_id")
@@ -319,31 +328,43 @@ def task_validate_and_quarantine(ctx: dict[str, Any]) -> dict[str, Any]:
             reasons.append("notes_too_long")
 
         qty_val = 0
-        try:
-            qty_f = float(row.get("quantity", "").strip())
-            if not math.isfinite(qty_f) or qty_f <= 0 or qty_f > MAX_QUANTITY or qty_f % 1 != 0:
-                reasons.append("invalid_quantity")
-            else:
-                qty_val = int(qty_f)
-        except ValueError:
+        raw_qty_obj = row.get("quantity")
+        if isinstance(raw_qty_obj, bool):
             reasons.append("invalid_quantity")
+        else:
+            try:
+                qty_f = float(_clean_cell(raw_qty_obj))
+                if not math.isfinite(qty_f) or qty_f <= 0 or qty_f > MAX_QUANTITY or qty_f % 1 != 0:
+                    reasons.append("invalid_quantity")
+                else:
+                    qty_val = int(qty_f)
+            except ValueError:
+                reasons.append("invalid_quantity")
 
         price_val = 0.0
-        try:
-            price_val = float(row.get("unit_price", "").strip())
-            if not math.isfinite(price_val) or price_val <= 0.0 or price_val > MAX_UNIT_PRICE:
-                reasons.append("invalid_unit_price")
-        except ValueError:
+        raw_price_obj = row.get("unit_price")
+        if isinstance(raw_price_obj, bool):
             reasons.append("invalid_unit_price")
+        else:
+            try:
+                price_val = float(_clean_cell(raw_price_obj))
+                if not math.isfinite(price_val) or price_val <= 0.0 or price_val > MAX_UNIT_PRICE:
+                    reasons.append("invalid_unit_price")
+            except ValueError:
+                reasons.append("invalid_unit_price")
 
         disc_val = 0.0
-        try:
-            raw_disc = row.get("discount_pct", "").strip()
-            disc_val = 0.0 if raw_disc == "" else float(raw_disc)
-            if not math.isfinite(disc_val) or disc_val < 0.0 or disc_val > 100.0:
-                reasons.append("invalid_discount_pct")
-        except ValueError:
+        raw_disc_obj = row.get("discount_pct")
+        if isinstance(raw_disc_obj, bool):
             reasons.append("invalid_discount_pct")
+        else:
+            try:
+                raw_disc = _clean_cell(raw_disc_obj)
+                disc_val = 0.0 if raw_disc == "" else float(raw_disc)
+                if not math.isfinite(disc_val) or disc_val < 0.0 or disc_val > 100.0:
+                    reasons.append("invalid_discount_pct")
+            except ValueError:
+                reasons.append("invalid_discount_pct")
 
         gross = round(qty_val * price_val, 2) if not reasons else 0.0
         net = round(gross * (1.0 - disc_val / 100.0), 2) if not reasons else 0.0
@@ -488,6 +509,7 @@ def task_load_staging(ctx: dict[str, Any]) -> dict[str, Any]:
                 params,
             )
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
     ctx["affected_order_dates"] = sorted(affected_dates)
     return {
@@ -585,6 +607,7 @@ def task_transform_dbt_marts(ctx: dict[str, Any]) -> dict[str, Any]:
                 ).fetchone()[0]
                 total_mart_rows += int(cnt)
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
     ctx["mart_rows"] = total_mart_rows
     return {"mart_rows_materialized": total_mart_rows, "affected_order_dates": affected_dates}
@@ -702,9 +725,30 @@ def task_run_quality_tests(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"tests_passed": 4, "affected_order_dates": affected_dates}
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Bloquea redirecciones HTTP 3xx para impedir bypass de validación SSRF (OWASP A10)."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Any:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"Redirección HTTP {code} bloqueada por política anti-SSRF (OWASP A10)",
+            headers,
+            fp,
+        )
+
+
 def dispatch_alert_webhook(url: str, payload: dict[str, Any], timeout: float = 5.0) -> bool:
-    """Envía alertas operativas a un webhook HTTPS validado contra SSRF (OWASP A10) con timeout acotado."""
-    safe_url = validate_webhook_url(url)
+    """Envía alertas operativas a un webhook HTTPS validado (incluyendo DNS anti-SSRF y sin redirecciones 3xx)."""
+    safe_url = validate_webhook_url(url, verify_dns=True)
     if not safe_url:
         return False
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -714,16 +758,72 @@ def dispatch_alert_webhook(url: str, payload: dict[str, Any], timeout: float = 5
         headers={"Content-Type": "application/json", "User-Agent": "dataops-orchestrator/0.1"},
         method="POST",
     )
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - URL validada HTTPS pública (A10)
-            return 200 <= int(getattr(resp, "status", 200)) < 300
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        with opener.open(req, timeout=timeout) as resp:  # noqa: S310 - URL validada HTTPS pública + DNS + sin redirects (A10)
+            status_code = int(getattr(resp, "status", 200))
+            return 200 <= status_code < 300
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
         logger.warning("DATAOPS_WEBHOOK_DELIVERY_FAILED | url=%s | error=%s", safe_url, type(exc).__name__)
         return False
 
 
+def _upsert_sla_alert(
+    config: DataOpsConfig,
+    *,
+    run_id: str,
+    logical_date: str,
+    severity: str,
+    alert_code: str,
+    message: str,
+    now_utc: str,
+) -> None:
+    if config.db_backend == "postgres":
+        with closing(open_postgres_connection(config.postgres)) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO ops.dag_run_audit (
+                        run_id, dag_id, logical_date, trigger_type, status,
+                        started_utc, finished_utc
+                    ) VALUES (%s, 'retail_dataops_daily', %s, 'stage', 'RUNNING', %s, %s)
+                    ON CONFLICT (run_id) DO NOTHING
+                    """,
+                    (run_id, logical_date, now_utc, now_utc),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO ops.sla_alerts (run_id, logical_date, severity, alert_code, message, created_utc)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (run_id, alert_code) DO UPDATE SET
+                        logical_date = EXCLUDED.logical_date,
+                        severity = EXCLUDED.severity,
+                        message = EXCLUDED.message,
+                        created_utc = EXCLUDED.created_utc
+                    """,
+                    (run_id, logical_date, severity, alert_code, message, now_utc),
+                )
+            conn.commit()
+    else:
+        with closing(open_sqlite_connection(config.local_db_path)) as conn:
+            conn.execute(
+                """
+                INSERT INTO sla_alerts (run_id, logical_date, severity, alert_code, message, created_utc)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, alert_code) DO UPDATE SET
+                    logical_date = excluded.logical_date,
+                    severity = excluded.severity,
+                    message = excluded.message,
+                    created_utc = excluded.created_utc
+                """,
+                (run_id, logical_date, severity, alert_code, message, now_utc),
+            )
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+
 def task_publish_metrics_and_alerts(ctx: dict[str, Any]) -> dict[str, Any]:
-    """Etapa 6: Calcula tasa de error/cuarentena y registra alertas idempotentes (SQLite o PostgreSQL)."""
+    """Etapa 6: Calcula tasa de error/cuarentena y registra alertas idempotentes verificando entrega de webhook."""
     config: DataOpsConfig = ctx["config"]
     run_id: str = ctx["run_id"]
     logical_date: str = ctx["logical_date"]
@@ -732,6 +832,7 @@ def task_publish_metrics_and_alerts(ctx: dict[str, Any]) -> dict[str, Any]:
 
     error_rate = (rows_quarantined / rows_read) if rows_read > 0 else 0.0
     alerts_emitted: list[str] = []
+    webhook_delivered: bool | None = None
     now_utc = datetime.now(timezone.utc).isoformat()
 
     if error_rate > config.error_rate_alert_threshold:
@@ -740,50 +841,18 @@ def task_publish_metrics_and_alerts(ctx: dict[str, Any]) -> dict[str, Any]:
             f"{config.error_rate_alert_threshold * 100:.1f}% para logical_date={logical_date}"
         )
         alerts_emitted.append(f"HIGH_QUARANTINE_RATE: {msg}")
-        if config.db_backend == "postgres":
-            with closing(open_postgres_connection(config.postgres)) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO ops.dag_run_audit (
-                            run_id, dag_id, logical_date, trigger_type, status,
-                            started_utc, finished_utc
-                        ) VALUES (%s, 'retail_dataops_daily', %s, 'stage', 'RUNNING', %s, %s)
-                        ON CONFLICT (run_id) DO NOTHING
-                        """,
-                        (run_id, logical_date, now_utc, now_utc),
-                    )
-                    cur.execute(
-                        """
-                        INSERT INTO ops.sla_alerts (run_id, logical_date, severity, alert_code, message, created_utc)
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (run_id, alert_code) DO UPDATE SET
-                            logical_date = EXCLUDED.logical_date,
-                            severity = EXCLUDED.severity,
-                            message = EXCLUDED.message,
-                            created_utc = EXCLUDED.created_utc
-                        """,
-                        (run_id, logical_date, "WARNING", "HIGH_QUARANTINE_RATE", msg, now_utc),
-                    )
-                conn.commit()
-        else:
-            with closing(open_sqlite_connection(config.local_db_path)) as conn:
-                conn.execute(
-                    """
-                    INSERT INTO sla_alerts (run_id, logical_date, severity, alert_code, message, created_utc)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(run_id, alert_code) DO UPDATE SET
-                        logical_date = excluded.logical_date,
-                        severity = excluded.severity,
-                        message = excluded.message,
-                        created_utc = excluded.created_utc
-                    """,
-                    (run_id, logical_date, "WARNING", "HIGH_QUARANTINE_RATE", msg, now_utc),
-                )
-                conn.commit()
+        _upsert_sla_alert(
+            config,
+            run_id=run_id,
+            logical_date=logical_date,
+            severity="WARNING",
+            alert_code="HIGH_QUARANTINE_RATE",
+            message=msg,
+            now_utc=now_utc,
+        )
         logger.warning("DATAOPS_ALERT | %s", msg)
         if config.alert_webhook_url:
-            dispatch_alert_webhook(
+            webhook_delivered = dispatch_alert_webhook(
                 config.alert_webhook_url,
                 {
                     "run_id": run_id,
@@ -793,7 +862,25 @@ def task_publish_metrics_and_alerts(ctx: dict[str, Any]) -> dict[str, Any]:
                     "message": msg,
                 },
             )
+            if not webhook_delivered:
+                fail_msg = f"Fallo al entregar alerta HIGH_QUARANTINE_RATE al webhook configurado para logical_date={logical_date}"
+                alerts_emitted.append(f"WEBHOOK_DELIVERY_FAILED: {fail_msg}")
+                _upsert_sla_alert(
+                    config,
+                    run_id=run_id,
+                    logical_date=logical_date,
+                    severity="ERROR",
+                    alert_code="WEBHOOK_DELIVERY_FAILED",
+                    message=fail_msg,
+                    now_utc=datetime.now(timezone.utc).isoformat(),
+                )
+                logger.error("DATAOPS_ALERT_WEBHOOK_FAILED | %s", fail_msg)
 
     ctx["error_rate_pct"] = round(error_rate * 100.0, 2)
     ctx["alerts_emitted"] = alerts_emitted
-    return {"error_rate_pct": ctx["error_rate_pct"], "alerts_emitted": alerts_emitted}
+    ctx["webhook_delivered"] = webhook_delivered
+    return {
+        "error_rate_pct": ctx["error_rate_pct"],
+        "alerts_emitted": alerts_emitted,
+        "webhook_delivered": webhook_delivered,
+    }

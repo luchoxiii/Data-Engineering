@@ -10,27 +10,43 @@ End-to-end data pipeline automation following **DataOps** principles: declarativ
 
 **Declarative DAG-Driven DataOps & Orchestration (Apache Airflow + dbt ELT + GitHub Actions CI/CD + Quality Gates + Idempotent Backfill)**
 
+```mermaid
+flowchart LR
+    CI["GitHub Actions CI/CD\n(compileall · --validate-dataops · OWASP pytest · Backfill Smoke)"] --> DAG["Apache Airflow DAGs\n(0 6 * * * · catchup=False · retries · SLA)"]
+    DAG --> T1["extract_orders_batch"]
+    T1 --> T2["validate_and_quarantine\n(SHA-256 PII · Rust CWE-1236)"]
+    T2 -->|Invalid| Q["Sanitized Quarantine CSV\n(CWE-1236)"]
+    T2 -->|Valid| T3["load_staging_postgres\n(delete+insert per logical_date)"]
+    T3 --> T4["dbt_run_models\n(stg → int → mart_daily_sales)"]
+    T4 --> T5["dbt_test_quality\n(Schema + Singular Tests)"]
+    T5 --> T6["publish_ops_metrics_and_alerts\n(dag_run_audit · task_run_audit · sla_alerts)"]
+```
+
+### Why This Architecture? (Architectural Decisions & Trade-Offs)
+
+| Architectural Decision | Alternative Rejected | Technical Rationale |
+| :--- | :--- | :--- |
+| **Declarative Airflow (`TaskGroup` + `catchup=False` + `retries`)** | Stateless chained cron jobs | Isolates task failures (`UPSTREAM_FAILED`), applies exponential backoff, enforces `execution_timeout`, and tracks per-run SLAs. |
+| **Parameterized Backfill (`delete+insert` per `logical_date`)** | Full historical reload or non-idempotent appends | Reprocesses arbitrary date ranges (`retail_backfill_dag`) with zero duplicate sales. |
+| **Automated Quality Gates (`dbt test` + PR CI/CD)** | Deploying DAGs/SQL unchecked | Blocks DAG cycles, secret leaks, `NaN`/`Inf` corruption, and business regressions before production. |
+| **Local DAG Engine (`dag_engine.py`) + Rust `portfolio_fast_core`** | Requiring live Airflow/Docker for every unit test | Validates Kahn topological sort, timeouts, retries, and SLAs in seconds with optional Rust acceleration (`SHA-256` / `CWE-1236`). |
+
+---
+
+## Project Structure
+
 ```text
-GitHub PR / Push
-   └──▶ GitHub Actions CI (compileall + --validate-dataops + OWASP pytest + backfill smoke)
-                                          │
-                                          ▼
-                            Apache Airflow DAGs (Compose / Cloud Composer)
-                      [schedule 0 6 * * * | catchup=False | retries | timeouts | SLA]
-                                          │
-         ┌────────────────────────────────┴────────────────────────────────┐
-         ▼                                                                 ▼
-  extract_orders_batch ──▶ validate_and_quarantine ──▶ load_staging_postgres
-         │                        │                                        │
-         │               (CWE-1236 sanitized CSV)                          ▼
-         │                                                          dbt_run_models
-         │                                                     (stg -> int -> mart_daily_sales)
-         │                                                                 │
-         │                                                                 ▼
-         │                                                          dbt_test_quality
-         │                                                                 │
-         └──────────────────────────▶ publish_ops_metrics_and_alerts ◀─────┘
-                                      (dag_run_audit + task_run_audit + sla_alerts)
+10-dataops-orchestration/
+├── README.md / README.en.md
+├── .github/workflows/dataops-ci.yml
+├── .env.example · compose.yaml · Containerfile · Containerfile.airflow · pyproject.toml
+├── dags/                    # retail_dataops_daily_dag.py, retail_backfill_dag.py
+├── dbt/                     # dbt_project.yml, profiles.yml, models/, tests/
+├── docs/                    # OPERATIONAL_RUNBOOK.md
+├── scripts/                 # deploy_dataops.ps1 (CWE-78)
+├── sql/                     # 01_dataops_schema.sql, 02_dataops_monitoring.sql
+├── src/dataops_orchestration/ # config, logger, security, dag_engine, tasks, dataops_validator, pipeline
+└── tests/                   # 50 tests: topological DAG, retries, timeouts, SLA, backfill & OWASP
 ```
 
 ---
@@ -82,12 +98,20 @@ Copy-Item .env.example .env
 ```
 Airflow Webserver binds strictly to `http://127.0.0.1:8080` and PostgreSQL to `127.0.0.1:5432`.
 
-### 2. Cloud Composer / Managed Airflow Deployment (GCP)
+### 2. Multi-Cloud Managed Airflow Deployment (GCP Cloud Composer · AWS MWAA · Azure Managed Airflow)
+
+| Cloud / Service | DAG & `dbt/` Sync | Secrets Backend |
+| :--- | :--- | :--- |
+| **GCP Cloud Composer** | `.\scripts\deploy_dataops.ps1 -Target gcp-composer -ComposerBucket <bucket>` (OAuth ADC) | GCP Secret Manager (`POSTGRES_PASSWORD`, Airflow connections) |
+| **AWS MWAA** | `aws s3 sync dags/ s3://<mwaa-bucket>/dags/` & `dbt/` under `s3://<mwaa-bucket>/dags/dbt/` | AWS Secrets Manager (`secrets.backend`) |
+| **Azure Managed Airflow (ADF)** | Git sync or ADLS Gen2 container with Managed Identity | Azure Key Vault (`AzureKeyVaultBackend`) |
+
 ```powershell
+# GCP Cloud Composer example (CWE-78 parameter-validated)
 gcloud auth login
 .\scripts\deploy_dataops.ps1 -Target gcp-composer -ComposerBucket us-central1-retail-composer-dags
 ```
-Store `POSTGRES_PASSWORD` and connection credentials in **GCP Secret Manager** (configured as Airflow's Secrets Backend) and trigger `retail_dataops_daily` or `retail_dataops_backfill` from the Airflow UI or CLI.
+Store `POSTGRES_PASSWORD` and connection credentials in your cloud Secrets Backend and trigger `retail_dataops_daily` or `retail_dataops_backfill` from the Airflow UI or CLI.
 
 ---
 

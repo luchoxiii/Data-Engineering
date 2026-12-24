@@ -10,7 +10,17 @@ from dotenv import load_dotenv
 
 from .security import validate_webhook_url
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _detect_project_root() -> Path:
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "pyproject.toml").exists():
+        return candidate
+    cwd = Path.cwd().resolve()
+    if (cwd / "pyproject.toml").exists():
+        return cwd
+    return candidate
+
+
+PROJECT_ROOT = _detect_project_root()
 VALID_DB_BACKENDS = frozenset({"sqlite", "postgres"})
 
 

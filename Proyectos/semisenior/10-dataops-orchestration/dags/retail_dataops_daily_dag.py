@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -137,12 +138,17 @@ with DAG(
         extract_raw >> validate_quality >> load_staging
 
     with TaskGroup(group_id="dbt_transformations") as dbt_group:
+        dbt_dir_q = shlex.quote(DBT_PROJECT_DIR)
+        dbt_target_q = shlex.quote(DBT_TARGET)
+        dbt_target_path_q = shlex.quote(DBT_TARGET_PATH)
+        dbt_log_path_q = shlex.quote(DBT_LOG_PATH)
+
         dbt_run = BashOperator(
             task_id="dbt_run_models",
             bash_command=(
-                f"dbt run --project-dir '{DBT_PROJECT_DIR}' --profiles-dir '{DBT_PROJECT_DIR}' "
-                f"--target '{DBT_TARGET}' "
-                f"--target-path '{DBT_TARGET_PATH}' --log-path '{DBT_LOG_PATH}' "
+                f"dbt --log-path {dbt_log_path_q} run "
+                f"--project-dir {dbt_dir_q} --profiles-dir {dbt_dir_q} "
+                f"--target {dbt_target_q} --target-path {dbt_target_path_q} "
                 "--vars '{\"logical_date\": \"{{ ds }}\"}'"
             ),
             execution_timeout=timedelta(minutes=15),
@@ -151,9 +157,9 @@ with DAG(
         dbt_test = BashOperator(
             task_id="dbt_test_quality",
             bash_command=(
-                f"dbt test --project-dir '{DBT_PROJECT_DIR}' --profiles-dir '{DBT_PROJECT_DIR}' "
-                f"--target '{DBT_TARGET}' "
-                f"--target-path '{DBT_TARGET_PATH}' --log-path '{DBT_LOG_PATH}'"
+                f"dbt --log-path {dbt_log_path_q} test "
+                f"--project-dir {dbt_dir_q} --profiles-dir {dbt_dir_q} "
+                f"--target {dbt_target_q} --target-path {dbt_target_path_q}"
             ),
             execution_timeout=timedelta(minutes=10),
         )

@@ -78,8 +78,11 @@ def _validate_airflow_dags(dags_dir: Path, checks: list[str], errors: list[str])
                 ">>",
             )
             missing = [tok for tok in required_tokens if tok not in src]
+            bad_dbt_log = bool(re.search(r"dbt\s+(?:run|test)\b[^\n]*--log-path", src))
             if missing:
                 errors.append(f"DAG diario incompleto, faltan controles: {missing}")
+            elif bad_dbt_log:
+                errors.append("DAG diario pasa --log-path después de 'dbt run/test' (en dbt 1.8+ debe ir antes: 'dbt --log-path ... run').")
             else:
                 daily_ok = True
 
@@ -146,7 +149,7 @@ def _validate_dbt(dbt_dir: Path, checks: list[str], errors: list[str]) -> int:
     for yml_path in sorted((dbt_dir / "models").rglob("schema.yml")):
         doc = yaml.safe_load(yml_path.read_text(encoding="utf-8")) or {}
         for m in doc.get("models", []) or []:
-            meta = m.get("meta") or {}
+            meta = (m.get("config") or {}).get("meta") or m.get("meta") or {}
             if {"owner", "classification", "retention_days"}.issubset(meta.keys()):
                 governed_models += 1
     if len(models) >= 3 and len(tests) >= 1 and mart_ok and governed_models >= 2:

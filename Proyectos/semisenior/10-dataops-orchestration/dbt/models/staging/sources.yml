@@ -7,15 +7,21 @@ sources:
     tables:
       - name: orders_landing
         description: "Pedidos diarios validados y seudonimizados (PII SHA-256)."
+        config:
+          meta:
+            owner: "data-platform-team"
+            classification: "confidential_pseudonymized"
+            retention_days: 365
         columns:
           - name: order_id
-            tests:
+            data_tests:
               - not_null
               - unique
           - name: order_date
-            tests:
+            data_tests:
               - not_null
           - name: status
-            tests:
+            data_tests:
               - accepted_values:
-                  values: ["completed", "cancelled"]
+                  arguments:
+                    values: ["completed", "cancelled"]

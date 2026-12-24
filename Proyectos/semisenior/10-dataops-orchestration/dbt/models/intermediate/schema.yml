@@ -1,0 +1,37 @@
+version: 2
+
+models:
+  - name: int_orders_enriched
+    description: "Capa intermedia efímera con métricas derivadas de pedidos completados y cancelados."
+    config:
+      meta:
+        owner: "data-platform-team"
+        data_steward: "analytics-engineering"
+        classification: "confidential_pseudonymized"
+        pii: false
+        retention_days: 365
+    columns:
+      - name: order_id
+        data_tests:
+          - not_null
+          - unique
+      - name: order_date
+        data_tests:
+          - not_null
+      - name: is_completed
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
+      - name: is_cancelled
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+                quote: false
+      - name: completed_net_amount
+        data_tests:
+          - not_null

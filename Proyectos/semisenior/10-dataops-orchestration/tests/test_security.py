@@ -187,3 +187,22 @@ def test_owasp_a10_webhook_valid_https_allowed() -> None:
     assert validate_webhook_url("https://hooks.example.com/dataops") == "https://hooks.example.com/dataops"
     assert validate_webhook_url("") == ""
 
+
+def test_owasp_a10_webhook_dns_rebinding_to_private_ip_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))],
+    )
+    with pytest.raises(ValueError, match="DNS resolvió a IP no pública"):
+        validate_webhook_url("https://evil-rebind.example.com/hook", verify_dns=True)
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    assert validate_webhook_url("https://hooks.example.com/hook", verify_dns=True) == "https://hooks.example.com/hook"
+

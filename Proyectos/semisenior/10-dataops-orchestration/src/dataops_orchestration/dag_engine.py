@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -20,6 +21,10 @@ class CycleDetectedError(ValueError):
 
 class TaskTimeoutError(TimeoutError):
     """Se dispara cuando una tarea excede su execution_timeout configurado."""
+
+    def __init__(self, message: str, *, still_running: bool = False) -> None:
+        super().__init__(message)
+        self.still_running = still_running
 
 
 @dataclass(frozen=True)
@@ -94,16 +99,34 @@ def _invoke_with_timeout(
     context: dict[str, Any],
     timeout_seconds: float,
 ) -> Any:
+    cancel_event = threading.Event()
+    prev_cancel = context.get("_task_cancel_event")
+    context["_task_cancel_event"] = cancel_event
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     future = executor.submit(fn, context)
     try:
         return future.result(timeout=timeout_seconds)
     except concurrent.futures.TimeoutError as exc:
+        cancel_event.set()
         future.cancel()
+        # Breve ventana de cortesía para tareas cooperativas que respetan _task_cancel_event
+        grace = min(0.05, max(0.01, timeout_seconds * 0.25))
+        concurrent.futures.wait([future], timeout=grace)
+        still_running = not future.done()
+        suffix = (
+            " La ejecución previa sigue activa; se abortan reintentos para evitar solapamiento."
+            if still_running
+            else ""
+        )
         raise TaskTimeoutError(
-            f"La tarea excedió el timeout configurado ({timeout_seconds:.2f}s)."
+            f"La tarea excedió el timeout configurado ({timeout_seconds:.2f}s).{suffix}",
+            still_running=still_running,
         ) from exc
     finally:
+        if prev_cancel is None:
+            context.pop("_task_cancel_event", None)
+        else:
+            context["_task_cancel_event"] = prev_cancel
         executor.shutdown(wait=False, cancel_futures=True)
 
 
@@ -124,6 +147,22 @@ def _run_single_task(
             output = _invoke_with_timeout(task.callable_fn, context, task.timeout_seconds)
             succeeded = True
             break
+        except TaskTimeoutError as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "DAG=%s | task=%s | intento=%d/%d agotó timeout (still_running=%s): %s",
+                dag_id,
+                task.task_id,
+                attempts,
+                task.retries + 1,
+                exc.still_running,
+                last_error,
+            )
+            # Nunca lanzar un reintento solapado mientras el intento anterior sigue ejecutándose
+            if exc.still_running:
+                break
+            if attempt < task.retries and task.retry_backoff_ms > 0:
+                time.sleep((task.retry_backoff_ms / 1000.0) * (2**attempt))
         except Exception as exc:  # noqa: BLE001 - captura controlada por motor de orquestación
             last_error = f"{type(exc).__name__}: {exc}"
             logger.warning(
@@ -212,7 +251,16 @@ def execute_dag(
             if res.status != "SUCCESS":
                 dag_failed = True
                 if on_failure_callback is not None:
-                    on_failure_callback(res)
+                    try:
+                        on_failure_callback(res)
+                    except Exception as cb_exc:  # noqa: BLE001 - un fallo de alerta nunca debe impedir auditoría
+                        logger.warning(
+                            "DAG=%s | task=%s | on_failure_callback falló: %s: %s",
+                            dag_id,
+                            res.task_id,
+                            type(cb_exc).__name__,
+                            cb_exc,
+                        )
 
     results = [results_by_id[t.task_id] for t in ordered]
     dag_duration_ms = round((time.perf_counter() - dag_t0) * 1000.0, 2)

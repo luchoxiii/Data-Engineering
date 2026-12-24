@@ -9,9 +9,10 @@ USER airflow
 COPY --chown=airflow:root pyproject.toml README.md /opt/airflow/
 COPY --chown=airflow:root src /opt/airflow/src
 
-RUN pip install --no-cache-dir \
+RUN pip install --no-cache-dir --upgrade "setuptools>=77.0.0" wheel \
+    && pip install --no-cache-dir \
     "python-dotenv>=1.0.1,<2.0.0" \
     "PyYAML>=6.0.1,<7.0.0" \
     "psycopg[binary]>=3.2.0,<4.0.0" \
-    "dbt-postgres>=1.8.0,<2.0.0" \
-    && pip install --no-cache-dir --no-deps /opt/airflow
+    "dbt-postgres>=1.10.0,<2.0.0" \
+    && pip install --no-cache-dir --no-deps --no-build-isolation /opt/airflow

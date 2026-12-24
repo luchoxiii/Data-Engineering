@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import ipaddress
 import re
+import socket
 from datetime import date
 from pathlib import Path
 from typing import Sequence
@@ -85,16 +87,74 @@ def mask_email_for_quarantine(email: object) -> str:
     return f"{prefix}***@{domain}"
 
 
-def validate_webhook_url(url: str) -> str:
-    """Valida ALERT_WEBHOOK_URL contra SSRF (OWASP A10): solo HTTPS público, sin IPs internas/metadata."""
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Bloquea IPs privadas, loopback, link-local, multicast, reservadas, unspecified e IPv4-mapped IPv6."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def resolve_and_validate_webhook_dns(
+    host: str,
+    port: int = 443,
+    timeout_seconds: float = 3.0,
+) -> list[str]:
+    """Resuelve DNS con timeout acotado y rechaza si alguna IP destino es privada/interna (anti DNS-rebinding SSRF)."""
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+    try:
+        infos = future.result(timeout=timeout_seconds)
+    except concurrent.futures.TimeoutError as exc:
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise ValueError(
+            f"ALERT_WEBHOOK_URL bloqueado por timeout DNS (OWASP A10): '{host}' (>{timeout_seconds:.1f}s)"
+        ) from exc
+    except OSError as exc:
+        executor.shutdown(wait=False)
+        raise ValueError(
+            f"ALERT_WEBHOOK_URL bloqueado: no se pudo resolver DNS para '{host}' ({type(exc).__name__})"
+        ) from exc
+    else:
+        executor.shutdown(wait=False)
+
+    resolved_ips: list[str] = []
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        ip_str = str(sockaddr[0])
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _is_forbidden_ip(ip_obj):
+            raise ValueError(
+                f"ALERT_WEBHOOK_URL bloqueado por SSRF (DNS resolvió a IP no pública): '{host}' -> '{ip_str}'"
+            )
+        resolved_ips.append(ip_str)
+    if not resolved_ips:
+        raise ValueError(f"ALERT_WEBHOOK_URL bloqueado: DNS sin direcciones válidas para '{host}'.")
+    return resolved_ips
+
+
+def validate_webhook_url(url: str, *, verify_dns: bool = False) -> str:
+    """Valida ALERT_WEBHOOK_URL contra SSRF (OWASP A10): solo HTTPS público, sin IPs internas ni DNS rebinding."""
     cleaned = url.strip()
     if not cleaned:
         return ""
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise ValueError("ALERT_WEBHOOK_URL inseguro (OWASP A03/CWE-113): caracteres de control no permitidos.")
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() != "https":
         raise ValueError("ALERT_WEBHOOK_URL inseguro (OWASP A10): solo se permite esquema https://.")
     if parsed.username or parsed.password:
         raise ValueError("ALERT_WEBHOOK_URL inseguro (OWASP A10): no se permiten credenciales embebidas.")
+    if parsed.port not in (None, 443):
+        raise ValueError(f"ALERT_WEBHOOK_URL inseguro (OWASP A10): solo se permite puerto 443 (recibido: {parsed.port}).")
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host or host == "localhost" or any(host.endswith(sfx) for sfx in BLOCKED_HOST_SUFFIXES):
         raise ValueError(f"ALERT_WEBHOOK_URL bloqueado por SSRF (host local/interno): '{host}'")
@@ -103,17 +163,10 @@ def validate_webhook_url(url: str) -> str:
     except ValueError:
         ip_obj = None
     if ip_obj is not None:
-        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-            ip_obj = ip_obj.ipv4_mapped
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        ):
+        if _is_forbidden_ip(ip_obj):
             raise ValueError(f"ALERT_WEBHOOK_URL bloqueado por SSRF (IP no pública): '{host}'")
+    elif verify_dns:
+        resolve_and_validate_webhook_dns(host, port=parsed.port or 443)
     return cleaned
 
 
