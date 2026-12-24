@@ -102,9 +102,23 @@ GRANT `roles/bigquery.dataEditor`
 ON SCHEMA `<PROJECT_ID>.marts_retail`
 TO 'serviceAccount:<SERVICE_ACCOUNT_EMAIL>';
 
--- 2. Analistas / Looker Studio: acceso exclusivo de lectura sobre marts_retail (nunca raw_retail ni staging_retail).
+-- 2. Analistas / Looker Studio: acceso granular SOLO a tablas libres de PII directa y a la vista enmascarada.
+--    Nunca se concede dataViewer a nivel de schema completo sobre marts_retail (excluye dim_customers.full_name y mart_customer_ltv.full_name).
+--    Ejecutar estos GRANT granulares inmediatamente después del primer `dbt run`.
 GRANT `roles/bigquery.dataViewer`
-ON SCHEMA `<PROJECT_ID>.marts_retail`
+ON TABLE `<PROJECT_ID>.marts_retail.dim_products`
+TO 'group:bi-analysts@example.com';
+
+GRANT `roles/bigquery.dataViewer`
+ON TABLE `<PROJECT_ID>.marts_retail.fct_orders`
+TO 'group:bi-analysts@example.com';
+
+GRANT `roles/bigquery.dataViewer`
+ON TABLE `<PROJECT_ID>.marts_retail.mart_daily_kpis`
+TO 'group:bi-analysts@example.com';
+
+GRANT `roles/bigquery.dataViewer`
+ON VIEW `<PROJECT_ID>.marts_retail.vw_customer_ltv_masked`
 TO 'group:bi-analysts@example.com';
 
 -- 3. Auditoría de Gobernanza: metadatos de solo lectura para revisión de linaje y políticas.

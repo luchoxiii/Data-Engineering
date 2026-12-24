@@ -20,10 +20,11 @@ sources:
             description: "SKU único del producto."
       - name: raw_orders
         description: "Lotes crudos de pedidos cargados desde gs://<bucket>/raw/orders/."
-        loaded_at_field: "SAFE_CAST(updated_at AS TIMESTAMP)"
-        freshness:
-          warn_after: { count: 24, period: hour }
-          error_after: { count: 72, period: hour }
+        config:
+          loaded_at_field: "SAFE_CAST(updated_at AS TIMESTAMP)"
+          freshness:
+            warn_after: { count: 24, period: hour }
+            error_after: { count: 72, period: hour }
         columns:
           - name: order_id
             description: "Identificador único del pedido."

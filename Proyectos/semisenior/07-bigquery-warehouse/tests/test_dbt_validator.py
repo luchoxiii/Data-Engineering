@@ -133,7 +133,14 @@ def test_bigquery_loader_uploads_gcs_and_loads_with_explicit_location(monkeypatc
             assert exists_ok is True
 
         def load_table_from_uri(self, uris, table_id: str, job_config, location: str) -> _FakeJob:
-            loaded_calls.append({"uris": uris, "table_id": table_id, "location": location})
+            loaded_calls.append(
+                {
+                    "uris": uris,
+                    "table_id": table_id,
+                    "location": location,
+                    "write_disposition": job_config.get("write_disposition"),
+                }
+            )
             return _FakeJob()
 
         def get_table(self, table_id: str):
@@ -149,7 +156,10 @@ def test_bigquery_loader_uploads_gcs_and_loads_with_explicit_location(monkeypatc
     fake_bq.SchemaField = lambda name, ftype: (name, ftype)  # type: ignore[attr-defined]
     fake_bq.LoadJobConfig = lambda **kw: kw  # type: ignore[attr-defined]
     fake_bq.SourceFormat = types.SimpleNamespace(CSV="CSV")  # type: ignore[attr-defined]
-    fake_bq.WriteDisposition = types.SimpleNamespace(WRITE_TRUNCATE="WRITE_TRUNCATE")  # type: ignore[attr-defined]
+    fake_bq.WriteDisposition = types.SimpleNamespace(
+        WRITE_TRUNCATE="WRITE_TRUNCATE",
+        WRITE_APPEND="WRITE_APPEND",
+    )  # type: ignore[attr-defined]
     fake_cloud.storage = fake_storage  # type: ignore[attr-defined]
     fake_cloud.bigquery = fake_bq  # type: ignore[attr-defined]
     fake_google.cloud = fake_cloud  # type: ignore[attr-defined]
@@ -165,4 +175,13 @@ def test_bigquery_loader_uploads_gcs_and_loads_with_explicit_location(monkeypatc
     assert len(loaded_calls) == 3
     assert all(c["location"] == "northamerica-northeast1" for c in loaded_calls)
     assert "raw/customers/customers.csv" in uploaded_blobs
+    orders_call = next(c for c in loaded_calls if c["table_id"].endswith(".raw_orders"))
+    assert orders_call["write_disposition"] == "WRITE_APPEND"
+
+    # Lote parcial jamás trunca raw_orders (incluso si se pasara full_refresh=True)
+    loaded_calls.clear()
+    partial = PROJECT_ROOT / "data" / "source" / "orders_batch_2.csv"
+    run_bigquery_raw_load(cfg, batch_files=[partial], full_refresh=True)
+    partial_orders_call = next(c for c in loaded_calls if c["table_id"].endswith(".raw_orders"))
+    assert partial_orders_call["write_disposition"] == "WRITE_APPEND"
 

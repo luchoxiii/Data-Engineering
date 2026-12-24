@@ -37,11 +37,22 @@ WITH enriched AS (
         gross_margin,
         margin_pct,
         updated_at
-    FROM {{ ref('int_orders_enriched') }}
+    FROM {{ ref('int_orders_enriched') }} AS src
     {% if is_incremental() %}
-    WHERE updated_at > (
+    WHERE src.updated_at >= (
         SELECT COALESCE(MAX(updated_at), TIMESTAMP('1970-01-01 00:00:00 UTC'))
         FROM {{ this }}
+    )
+    OR NOT EXISTS (
+        SELECT 1
+        FROM {{ this }} AS existing
+        WHERE existing.order_id = src.order_id
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM {{ this }} AS existing
+        WHERE existing.order_id = src.order_id
+          AND src.updated_at > existing.updated_at
     )
     {% endif %}
 ),

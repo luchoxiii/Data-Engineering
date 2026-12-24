@@ -3,12 +3,13 @@ version: 2
 models:
   - name: dim_customers
     description: "Dimensión de clientes clusterizada por país y segmento con email pseudonimizado (SHA-256)."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "privacy-governance"
-      classification: "confidential_pii_name"
-      pii: true
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "privacy-governance"
+        classification: "confidential_pii_name"
+        pii: true
+        retention_days: 730
     columns:
       - name: customer_sk
         description: "Clave sustituta determinística SHA-256."
@@ -22,17 +23,19 @@ models:
           - not_null
       - name: full_name
         description: "Nombre del cliente sujeto a política de enmascaramiento para BI externo."
-        meta:
-          pii_classification: "direct_pii_masked_in_bi_view"
+        config:
+          meta:
+            pii_classification: "direct_pii_masked_in_bi_view"
 
   - name: dim_products
     description: "Dimensión de productos clusterizada por categoría y marca."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "catalog-ops"
-      classification: "internal_analytics"
-      pii: false
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "catalog-ops"
+        classification: "internal_analytics"
+        pii: false
+        retention_days: 730
     columns:
       - name: product_sk
         description: "Clave sustituta determinística SHA-256."
@@ -47,12 +50,13 @@ models:
 
   - name: fct_orders
     description: "Tabla de hechos incremental (estrategia MERGE) particionada por order_date y clusterizada por country, category y channel."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "commerce-analytics"
-      classification: "internal_analytics"
-      pii: false
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "commerce-analytics"
+        classification: "internal_analytics"
+        pii: false
+        retention_days: 730
     columns:
       - name: order_sk
         description: "Clave sustituta única del pedido."
@@ -69,15 +73,17 @@ models:
         data_tests:
           - not_null
           - relationships:
-              to: ref('dim_customers')
-              field: customer_sk
+              arguments:
+                to: ref('dim_customers')
+                field: customer_sk
       - name: product_sk
         description: "Clave foránea hacia dim_products."
         data_tests:
           - not_null
           - relationships:
-              to: ref('dim_products')
-              field: product_sk
+              arguments:
+                to: ref('dim_products')
+                field: product_sk
       - name: order_date
         description: "Columna de partición diaria (DATE)."
         data_tests:
@@ -89,12 +95,13 @@ models:
 
   - name: mart_daily_kpis
     description: "Data Mart diario particionado por order_date y clusterizado por channel y category para Looker Studio."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "bi-governance"
-      classification: "internal_analytics"
-      pii: false
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "bi-governance"
+        classification: "internal_analytics"
+        pii: false
+        retention_days: 730
     columns:
       - name: daily_kpi_sk
         description: "Clave sustituta única del grano (order_date, channel, category, country)."
@@ -120,12 +127,13 @@ models:
 
   - name: mart_customer_ltv
     description: "Data Mart de Customer Lifetime Value (LTV) por cliente, país y segmento."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "privacy-governance"
-      classification: "confidential_pii_name"
-      pii: true
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "privacy-governance"
+        classification: "confidential_pii_name"
+        pii: true
+        retention_days: 730
     columns:
       - name: customer_sk
         description: "Clave sustituta única del cliente."
@@ -139,12 +147,13 @@ models:
 
   - name: vw_customer_ltv_masked
     description: "Vista autorizada BI/Looker Studio libre de PII directa (enmascara full_name como inicial + ***)."
-    meta:
-      owner: "analytics-engineering"
-      data_steward: "privacy-governance"
-      classification: "internal_analytics"
-      pii: false
-      retention_days: 730
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "privacy-governance"
+        classification: "internal_analytics"
+        pii: false
+        retention_days: 730
     columns:
       - name: customer_sk
         description: "Clave sustituta única del cliente."

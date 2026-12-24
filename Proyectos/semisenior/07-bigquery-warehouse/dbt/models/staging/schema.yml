@@ -3,12 +3,13 @@ version: 2
 models:
   - name: stg_customers
     description: "Vista de staging de clientes deduplicados con correo pseudonimizado en SHA-256."
-    meta:
-      owner: "data-platform-team"
-      data_steward: "privacy-governance"
-      classification: "confidential_pseudonymized"
-      pii: true
-      retention_days: 365
+    config:
+      meta:
+        owner: "data-platform-team"
+        data_steward: "privacy-governance"
+        classification: "confidential_pseudonymized"
+        pii: true
+        retention_days: 365
     columns:
       - name: customer_id
         description: "Identificador único de cliente en mayúsculas."
@@ -17,8 +18,9 @@ models:
           - not_null
       - name: email_hash
         description: "Hash SHA-256 hexadecimal del correo electrónico (protección PII)."
-        meta:
-          pii_classification: "pseudonymized_sha256"
+        config:
+          meta:
+            pii_classification: "pseudonymized_sha256"
         data_tests:
           - not_null
       - name: country
@@ -28,12 +30,13 @@ models:
 
   - name: stg_products
     description: "Vista de staging del catálogo de productos validado (unit_cost > 0 y list_price >= unit_cost)."
-    meta:
-      owner: "data-platform-team"
-      data_steward: "catalog-ops"
-      classification: "internal"
-      pii: false
-      retention_days: 730
+    config:
+      meta:
+        owner: "data-platform-team"
+        data_steward: "catalog-ops"
+        classification: "internal"
+        pii: false
+        retention_days: 730
     columns:
       - name: product_id
         description: "SKU único del producto."
@@ -47,12 +50,13 @@ models:
 
   - name: stg_orders
     description: "Vista de staging de pedidos válidos y deduplicados por última actualización (updated_at)."
-    meta:
-      owner: "data-platform-team"
-      data_steward: "commerce-analytics"
-      classification: "internal"
-      pii: false
-      retention_days: 365
+    config:
+      meta:
+        owner: "data-platform-team"
+        data_steward: "commerce-analytics"
+        classification: "internal"
+        pii: false
+        retention_days: 365
     columns:
       - name: order_id
         description: "Identificador único del pedido."
@@ -68,8 +72,9 @@ models:
         data_tests:
           - not_null
           - relationships:
-              to: ref('stg_customers')
-              field: customer_id
+              arguments:
+                to: ref('stg_customers')
+                field: customer_id
               config:
                 severity: warn
       - name: product_id
@@ -77,17 +82,20 @@ models:
         data_tests:
           - not_null
           - relationships:
-              to: ref('stg_products')
-              field: product_id
+              arguments:
+                to: ref('stg_products')
+                field: product_id
               config:
                 severity: warn
       - name: channel
         description: "Canal de venta normalizado."
         data_tests:
           - accepted_values:
-              values: ['web', 'mobile', 'store']
+              arguments:
+                values: ['web', 'mobile', 'store']
       - name: status
         description: "Estado del pedido."
         data_tests:
           - accepted_values:
-              values: ['completed', 'pending', 'cancelled']
+              arguments:
+                values: ['completed', 'pending', 'cancelled']

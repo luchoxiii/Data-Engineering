@@ -177,12 +177,23 @@ def _is_valid_iso_date(value: str) -> bool:
         return False
 
 
-def _is_valid_iso_ts(value: str) -> bool:
+def _parse_utc_ts(value: str) -> datetime | None:
+    """Parsea un timestamp ISO-8601 y lo normaliza a UTC para comparaciones cronológicas exactas."""
     try:
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return True
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
-        return False
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _format_utc_ts(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _is_valid_iso_ts(value: str) -> bool:
+    return _parse_utc_ts(value) is not None
 
 
 def _parse_finite_float(raw: Any) -> float | None:
@@ -531,7 +542,14 @@ def run_local_warehouse(
         wm_row = conn.execute(
             "SELECT last_updated_at FROM etl_watermarks WHERE model_name = 'fct_orders'"
         ).fetchone()
-        current_watermark = wm_row[0] if wm_row else "1970-01-01T00:00:00Z"
+        current_watermark_dt = (
+            _parse_utc_ts(wm_row[0]) if wm_row else None
+        ) or datetime(1970, 1, 1, tzinfo=timezone.utc)
+        current_watermark = _format_utc_ts(current_watermark_dt)
+        existing_orders: dict[str, datetime] = {
+            str(r[0]): (_parse_utc_ts(str(r[1])) or datetime(1970, 1, 1, tzinfo=timezone.utc))
+            for r in conn.execute("SELECT order_id, updated_at FROM fct_orders").fetchall()
+        }
 
         frames: list[pd.DataFrame] = []
         for bf in target_batches:
@@ -590,7 +608,8 @@ def run_local_warehouse(
                 reasons.append("invalid_unit_price")
             if disc is None or disc < 0.0 or disc > 100.0:
                 reasons.append("invalid_discount_pct")
-            if not _is_valid_iso_ts(updated_at):
+            parsed_ts = _parse_utc_ts(updated_at)
+            if parsed_ts is None:
                 reasons.append("invalid_updated_at")
 
             if reasons:
@@ -601,6 +620,7 @@ def run_local_warehouse(
                 quarantined.append(q_row)
                 continue
 
+            canonical_ts = _format_utc_ts(parsed_ts)  # type: ignore[arg-type]
             cust = customers[cid]
             prod = products[pid]
             gross = round(qty * uprice, 2)  # type: ignore[operator]
@@ -633,12 +653,13 @@ def run_local_warehouse(
                 "cogs_amount": cogs,
                 "gross_margin": margin,
                 "margin_pct": margin_pct,
-                "updated_at": updated_at,
+                "updated_at": canonical_ts,
+                "_updated_dt": parsed_ts,
             }
 
             if oid in valid_by_id:
                 duplicates += 1
-                if updated_at >= valid_by_id[oid]["updated_at"]:
+                if parsed_ts >= valid_by_id[oid]["_updated_dt"]:  # type: ignore[operator]
                     valid_by_id[oid] = enriched
             else:
                 valid_by_id[oid] = enriched
@@ -647,9 +668,12 @@ def run_local_warehouse(
             q_file = _save_quarantine(quarantined, config.quarantine_dir, run_id)
             logger.warning("Registros inválidos enviados a cuarentena (%d): %s", len(quarantined), q_file)
 
-        incremental_rows = [
-            row for row in valid_by_id.values() if row["updated_at"] > current_watermark
-        ]
+        incremental_rows = []
+        for row in valid_by_id.values():
+            row_dt = row["_updated_dt"]
+            prev_dt = existing_orders.get(row["order_id"])
+            if row_dt > current_watermark_dt or prev_dt is None or row_dt > prev_dt:
+                incremental_rows.append(row)
 
         if incremental_rows:
             conn.executemany(
@@ -692,7 +716,8 @@ def run_local_warehouse(
                 """,
                 incremental_rows,
             )
-            new_watermark = max(r["updated_at"] for r in incremental_rows)
+            max_row_dt = max(r["_updated_dt"] for r in incremental_rows)
+            new_watermark = _format_utc_ts(max(current_watermark_dt, max_row_dt))
             conn.execute(
                 """
                 INSERT INTO etl_watermarks (model_name, last_updated_at, last_run_id, updated_utc)

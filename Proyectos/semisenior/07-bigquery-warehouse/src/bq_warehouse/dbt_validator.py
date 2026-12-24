@@ -128,7 +128,7 @@ def validate_dbt_project(dbt_dir: Path, sql_dir: Path | None = None) -> DbtValid
                 tbl_name = tbl.get("name", "")
                 declared_sources.add(f"{src_name}.{tbl_name}")
                 if tbl_name == "raw_orders":
-                    loaded_at = str(tbl.get("loaded_at_field", ""))
+                    loaded_at = str((tbl.get("config") or {}).get("loaded_at_field") or tbl.get("loaded_at_field", ""))
                     if "SAFE_CAST(" not in loaded_at or "AS TIMESTAMP" not in loaded_at:
                         errors.append(
                             "sources.yml: raw_orders.loaded_at_field debe usar SAFE_CAST(updated_at AS TIMESTAMP) porque raw_orders carga columnas STRING."
@@ -214,7 +214,7 @@ def validate_dbt_project(dbt_dir: Path, sql_dir: Path | None = None) -> DbtValid
             m_name = m.get("name")
             if m_name:
                 tested_models.add(m_name)
-                meta = m.get("meta") or {}
+                meta = (m.get("config") or {}).get("meta") or m.get("meta") or {}
                 if {"owner", "classification", "retention_days"}.issubset(meta.keys()):
                     governed_models.add(m_name)
             for col in m.get("columns", []) or []:
@@ -248,17 +248,26 @@ def validate_dbt_project(dbt_dir: Path, sql_dir: Path | None = None) -> DbtValid
     if sql_dir and (sql_dir / "01_bigquery_datasets_and_iam.sql").exists():
         iam_sql = (sql_dir / "01_bigquery_datasets_and_iam.sql").read_text(encoding="utf-8")
         iam_code = "\n".join(ln for ln in iam_sql.splitlines() if not ln.lstrip().startswith("--"))
+        bi_schema_grant = re.search(
+            r"(?is)GRANT\s+`?roles/bigquery\.dataViewer`?\s+ON\s+SCHEMA\s+`?[^`\s;]*marts_retail`?\s+TO\s+'group:bi-analysts@",
+            iam_code,
+        )
+        if bi_schema_grant:
+            errors.append(
+                "01_bigquery_datasets_and_iam.sql no debe conceder roles/bigquery.dataViewer a nivel SCHEMA completo sobre marts_retail a bi-analysts (expone full_name PII); usar GRANT granular por tabla/vista."
+            )
         if (
             "default_table_expiration_days" in iam_code
             and "labels =" in iam_code
             and "CREATE TABLE IF NOT EXISTS" in iam_code
             and "CREATE OR REPLACE VIEW" not in iam_code
+            and "vw_customer_ltv_masked" in iam_code
             and "vw_customer_ltv_masked" in model_files
         ):
             checks.append("bigquery_retention_labels_and_masked_view")
         else:
             errors.append(
-                "01_bigquery_datasets_and_iam.sql debe definir default_table_expiration_days, labels y tablas raw base (sin crear vistas sobre modelos dbt aún inexistentes), y dbt debe incluir vw_customer_ltv_masked."
+                "01_bigquery_datasets_and_iam.sql debe definir default_table_expiration_days, labels, tablas raw base y GRANT granular a vw_customer_ltv_masked."
             )
 
     if not errors:

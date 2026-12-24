@@ -92,3 +92,34 @@ def test_bigquery_mode_refuses_silent_sqlite_fallback(tmp_path: Path) -> None:
 def test_cli_returns_clean_exit_codes() -> None:
     assert main(["--validate-dbt"]) == 0
     assert main(["--batch-file", "does_not_exist_12345.csv"]) == 1
+
+
+def test_timezone_chronological_comparison_and_late_arriving_orders(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    # +05:00 -> 2025-01-10T07:00:00Z (más antiguo) vs 2025-01-10T09:00:00Z (más reciente),
+    # aunque lexicográficamente "12:00:00+05:00" > "09:00:00Z".
+    tz_csv = tmp_path / "orders_tz.csv"
+    tz_csv.write_text(
+        "order_id,order_date,customer_id,product_id,channel,status,quantity,unit_price,discount_pct,updated_at\n"
+        "BQ-TZ-1,2025-01-10,CUST-001,PROD-101,web,completed,5,100.00,0,2025-01-10T09:00:00Z\n"
+        "BQ-TZ-1,2025-01-10,CUST-001,PROD-101,web,cancelled,1,100.00,0,2025-01-10T12:00:00+05:00\n",
+        encoding="utf-8",
+    )
+    s1 = run_local_warehouse(cfg, batch_files=[tz_csv])
+    assert s1.orders_upserted == 1
+    with closing(sqlite3.connect(cfg.warehouse_db_path)) as conn:
+        row = conn.execute(
+            "SELECT status, quantity, updated_at FROM fct_orders WHERE order_id = 'BQ-TZ-1'"
+        ).fetchone()
+    assert row[:2] == ("completed", 5)
+
+    # Pedido tardío válido con timestamp <= watermark (en zona -03:00 -> 08:00 UTC) debe incorporarse sin retroceder watermark
+    late_csv = tmp_path / "orders_late.csv"
+    late_csv.write_text(
+        "order_id,order_date,customer_id,product_id,channel,status,quantity,unit_price,discount_pct,updated_at\n"
+        "BQ-LATE-1,2025-01-09,CUST-002,PROD-102,mobile,completed,2,50.00,0,2025-01-10T05:00:00-03:00\n",
+        encoding="utf-8",
+    )
+    s2 = run_local_warehouse(cfg, batch_files=[late_csv])
+    assert s2.orders_upserted == 1
+    assert s2.watermark_after == s1.watermark_after

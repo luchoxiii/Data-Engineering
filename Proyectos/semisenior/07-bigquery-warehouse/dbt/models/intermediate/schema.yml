@@ -3,6 +3,13 @@ version: 2
 models:
   - name: int_orders_enriched
     description: "Capa intermedia que integra pedidos validados con atributos de clientes y productos y calcula métricas financieras."
+    config:
+      meta:
+        owner: "analytics-engineering"
+        data_steward: "commerce-analytics"
+        classification: "internal_analytics"
+        pii: false
+        retention_days: 365
     columns:
       - name: order_id
         description: "Identificador único del pedido."

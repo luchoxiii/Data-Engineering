@@ -63,8 +63,15 @@ def _ensure_dataset(bq_client: Any, bigquery_mod: Any, project_id: str, dataset_
 def run_bigquery_raw_load(
     config: WarehouseConfig,
     batch_files: list[Path] | None = None,
+    *,
+    full_refresh: bool = False,
 ) -> BigQueryLoadSummary:
-    """Sube CSVs a GCS y ejecuta load jobs explícitos hacia BigQuery `raw_retail`."""
+    """Sube CSVs a GCS y ejecuta load jobs explícitos hacia BigQuery `raw_retail`.
+
+    Por defecto `raw_orders` usa `WRITE_APPEND` para que cargar un lote parcial
+    nunca sobrescriba ni destruya el histórico completo; solo usa `WRITE_TRUNCATE`
+    cuando `full_refresh=True` y se pasan todos los lotes (`batch_files is None`).
+    """
     try:
         from google.cloud import bigquery, storage
     except ImportError as exc:
@@ -76,6 +83,7 @@ def run_bigquery_raw_load(
 
     cust_path = config.source_data_dir / "customers.csv"
     prod_path = config.source_data_dir / "products.csv"
+    is_partial_batch = batch_files is not None
     if batch_files is None:
         order_files = sorted(config.source_data_dir.glob("orders_batch_*.csv"))
         if not order_files:
@@ -110,13 +118,13 @@ def run_bigquery_raw_load(
     bq_client = bigquery.Client(project=project_id, location=location)
     _ensure_dataset(bq_client, bigquery, project_id, raw_ds, location)
 
-    def _load_table(table_name: str, uris: str | list[str]) -> int:
+    def _load_table(table_name: str, uris: str | list[str], write_disposition: Any) -> int:
         schema = [bigquery.SchemaField(col, "STRING") for col in RAW_TABLE_SCHEMAS[table_name]]
         job_cfg = bigquery.LoadJobConfig(
             schema=schema,
             source_format=bigquery.SourceFormat.CSV,
             skip_leading_rows=1,
-            write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
+            write_disposition=write_disposition,
             allow_jagged_rows=False,
         )
         table_id = f"{project_id}.{raw_ds}.{table_name}"
@@ -125,9 +133,22 @@ def run_bigquery_raw_load(
         tbl = bq_client.get_table(table_id)
         return int(tbl.num_rows or 0)
 
-    cust_rows = _load_table("raw_customers", f"gs://{bucket_name}/raw/customers/customers.csv")
-    prod_rows = _load_table("raw_products", f"gs://{bucket_name}/raw/products/products.csv")
-    ord_rows = _load_table("raw_orders", order_uris)
+    orders_disposition = (
+        bigquery.WriteDisposition.WRITE_TRUNCATE
+        if (full_refresh and not is_partial_batch)
+        else bigquery.WriteDisposition.WRITE_APPEND
+    )
+    cust_rows = _load_table(
+        "raw_customers",
+        f"gs://{bucket_name}/raw/customers/customers.csv",
+        bigquery.WriteDisposition.WRITE_TRUNCATE,
+    )
+    prod_rows = _load_table(
+        "raw_products",
+        f"gs://{bucket_name}/raw/products/products.csv",
+        bigquery.WriteDisposition.WRITE_TRUNCATE,
+    )
+    ord_rows = _load_table("raw_orders", order_uris, orders_disposition)
 
     summary = BigQueryLoadSummary(
         project_id=project_id,
