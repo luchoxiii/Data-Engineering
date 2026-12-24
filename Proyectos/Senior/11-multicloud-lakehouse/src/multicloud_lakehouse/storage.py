@@ -65,37 +65,59 @@ def verify_cloud_execution_ready(config: MultiCloudConfig) -> None:
         )
 
 
+def _safe_staged_path(zone_stage: Path, raw_key: str) -> Path:
+    """Preserva la subruta relativa bajo `raw/` evitando colisiones entre particiones y Path Traversal (CWE-22)."""
+    clean_key = raw_key.lstrip("/")
+    rel = clean_key[4:] if clean_key.startswith("raw/") else clean_key
+    parts = [p for p in rel.split("/") if p and p != "."]
+    if not parts:
+        raise ValueError(f"Clave de objeto cloud vacía o inválida: '{raw_key}'")
+    dst = safe_subpath(zone_stage, *parts)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    return dst
+
+
 def _download_aws_sources(config: MultiCloudConfig, stage_root: Path) -> list[CloudSourceObject]:
     import boto3
 
     s3 = boto3.client("s3", region_name=config.cloud.aws_region)
-    resp: dict[str, Any] = s3.list_objects_v2(Bucket=config.cloud.aws_s3_bucket, Prefix="raw/")
     zone_stage = safe_subpath(stage_root, "aws_s3")
     zone_stage.mkdir(parents=True, exist_ok=True)
     found: list[CloudSourceObject] = []
 
-    for item in resp.get("Contents", []) or []:
-        key = str(item.get("Key", ""))
-        filename = Path(key).name
-        ext = Path(filename).suffix.lower()
-        if not filename or ext not in ALLOWED_EXTS:
-            continue
-        size_hint = int(item.get("Size", 0))
-        if size_hint > config.max_input_file_mb * 1024 * 1024:
-            raise ValueError(f"Objeto S3 '{key}' excede MAX_INPUT_FILE_MB ({config.max_input_file_mb} MB).")
-        dst = safe_subpath(zone_stage, filename)
-        s3.download_file(config.cloud.aws_s3_bucket, key, str(dst))
-        size_bytes = check_file_size(dst, config.max_input_file_mb)
-        found.append(
-            CloudSourceObject(
-                cloud_zone="aws_s3",
-                logical_uri=f"s3://{config.cloud.aws_s3_bucket}/{key}",
-                local_path=dst,
-                file_format="jsonl" if ext in {".jsonl", ".json"} else "csv",
-                size_bytes=size_bytes,
-                sha256_hex=sha256_file(dst),
+    token: str | None = None
+    while True:
+        req_kwargs: dict[str, Any] = {"Bucket": config.cloud.aws_s3_bucket, "Prefix": "raw/"}
+        if token:
+            req_kwargs["ContinuationToken"] = token
+        resp: dict[str, Any] = s3.list_objects_v2(**req_kwargs)
+        for item in resp.get("Contents", []) or []:
+            key = str(item.get("Key", ""))
+            filename = Path(key).name
+            ext = Path(filename).suffix.lower()
+            if not filename or ext not in ALLOWED_EXTS:
+                continue
+            size_hint = int(item.get("Size", 0))
+            if size_hint > config.max_input_file_mb * 1024 * 1024:
+                raise ValueError(f"Objeto S3 '{key}' excede MAX_INPUT_FILE_MB ({config.max_input_file_mb} MB).")
+            dst = _safe_staged_path(zone_stage, key)
+            s3.download_file(config.cloud.aws_s3_bucket, key, str(dst))
+            size_bytes = check_file_size(dst, config.max_input_file_mb)
+            found.append(
+                CloudSourceObject(
+                    cloud_zone="aws_s3",
+                    logical_uri=f"s3://{config.cloud.aws_s3_bucket}/{key}",
+                    local_path=dst,
+                    file_format="jsonl" if ext in {".jsonl", ".json"} else "csv",
+                    size_bytes=size_bytes,
+                    sha256_hex=sha256_file(dst),
+                )
             )
-        )
+        if not resp.get("IsTruncated"):
+            break
+        token = resp.get("NextContinuationToken")
+        if not token:
+            break
     return found
 
 
@@ -121,7 +143,7 @@ def _download_azure_sources(config: MultiCloudConfig, stage_root: Path) -> list[
         size_hint = int(getattr(path_item, "content_length", 0) or 0)
         if size_hint > config.max_input_file_mb * 1024 * 1024:
             raise ValueError(f"Objeto ADLS '{rel_name}' excede MAX_INPUT_FILE_MB ({config.max_input_file_mb} MB).")
-        dst = safe_subpath(zone_stage, filename)
+        dst = _safe_staged_path(zone_stage, rel_name)
         file_client = fs_client.get_file_client(rel_name)
         data = file_client.download_file().readall()
         dst.write_bytes(data)
@@ -160,7 +182,7 @@ def _download_gcp_sources(config: MultiCloudConfig, stage_root: Path) -> list[Cl
         size_hint = int(getattr(blob, "size", 0) or 0)
         if size_hint > config.max_input_file_mb * 1024 * 1024:
             raise ValueError(f"Objeto GCS '{blob_name}' excede MAX_INPUT_FILE_MB ({config.max_input_file_mb} MB).")
-        dst = safe_subpath(zone_stage, filename)
+        dst = _safe_staged_path(zone_stage, blob_name)
         blob.download_to_filename(str(dst))
         size_bytes = check_file_size(dst, config.max_input_file_mb)
         found.append(
@@ -180,41 +202,95 @@ def publish_lakehouse_layer_to_clouds(
     config: MultiCloudConfig,
     layer_dir: Path,
     layer_prefix: str,
+    *,
+    catalog: object | None = None,
+    table_fqn: str | None = None,
+    version: int | None = None,
 ) -> dict[str, int]:
-    """Sincroniza artefactos Parquet/Delta/Iceberg de una capa hacia S3, ADLS Gen2 y GCS en modo cloud."""
+    """Sincroniza artefactos Parquet/Delta/Iceberg hacia S3, ADLS Gen2 y GCS con estado persistido y reintento por proveedor."""
     if config.execution_mode != "cloud":
         return {}
     verify_cloud_execution_ready(config)
 
-    import boto3
-    from azure.identity import DefaultAzureCredential
-    from azure.storage.filedatalake import DataLakeServiceClient
-    from google.cloud import storage
+    providers = ("aws_s3", "azure_adls", "gcp_gcs")
+    if catalog is not None and table_fqn is not None and version is not None:
+        pending = list(getattr(catalog, "pending_cloud_providers")(table_fqn, version, providers))
+    else:
+        pending = list(providers)
 
-    files = sorted(p for p in layer_dir.rglob("*") if p.is_file())
+    if not pending:
+        return {}
+
+    files = sorted(
+        p for p in layer_dir.rglob("*") if p.is_file() and not p.name.endswith((".lock", ".flock"))
+    )
     if not files:
-        return {"aws_s3": 0, "azure_adls": 0, "gcp_gcs": 0}
+        return {p: 0 for p in pending}
 
-    s3 = boto3.client("s3", region_name=config.cloud.aws_region)
-    adls_url = f"https://{config.cloud.azure_storage_account}.dfs.core.windows.net"
-    adls_fs = DataLakeServiceClient(
-        account_url=adls_url, credential=DefaultAzureCredential()
-    ).get_file_system_client(config.cloud.azure_container)
-    gcs_bucket = storage.Client(project=config.cloud.gcp_project_id).bucket(config.cloud.gcp_gcs_bucket)
+    counts: dict[str, int] = {}
+    errors: list[str] = []
 
-    counts = {"aws_s3": 0, "azure_adls": 0, "gcp_gcs": 0}
-    for local_file in files:
-        rel = local_file.relative_to(layer_dir).as_posix()
-        remote_key = f"{layer_prefix.strip('/')}/{rel}"
+    def _mark(provider: str, status: str, n: int = 0, err: str = "") -> None:
+        if catalog is not None and table_fqn is not None and version is not None:
+            getattr(catalog, "record_cloud_publish")(table_fqn, version, provider, status, n, err)
 
-        s3.upload_file(str(local_file), config.cloud.aws_s3_bucket, remote_key)
-        counts["aws_s3"] += 1
+    if "aws_s3" in pending:
+        try:
+            import boto3
 
-        adls_fs.get_file_client(remote_key).upload_data(local_file.read_bytes(), overwrite=True)
-        counts["azure_adls"] += 1
+            s3 = boto3.client("s3", region_name=config.cloud.aws_region)
+            n_aws = 0
+            for local_file in files:
+                rel = local_file.relative_to(layer_dir).as_posix()
+                remote_key = f"{layer_prefix.strip('/')}/{rel}"
+                s3.upload_file(str(local_file), config.cloud.aws_s3_bucket, remote_key)
+                n_aws += 1
+            counts["aws_s3"] = n_aws
+            _mark("aws_s3", "PUBLISHED", n_aws)
+        except Exception as exc:  # noqa: BLE001
+            _mark("aws_s3", "FAILED", 0, f"{type(exc).__name__}: {exc}")
+            errors.append(f"aws_s3: {exc}")
 
-        gcs_bucket.blob(remote_key).upload_from_filename(str(local_file))
-        counts["gcp_gcs"] += 1
+    if "azure_adls" in pending:
+        try:
+            from azure.identity import DefaultAzureCredential
+            from azure.storage.filedatalake import DataLakeServiceClient
+
+            adls_url = f"https://{config.cloud.azure_storage_account}.dfs.core.windows.net"
+            adls_fs = DataLakeServiceClient(
+                account_url=adls_url, credential=DefaultAzureCredential()
+            ).get_file_system_client(config.cloud.azure_container)
+            n_az = 0
+            for local_file in files:
+                rel = local_file.relative_to(layer_dir).as_posix()
+                remote_key = f"{layer_prefix.strip('/')}/{rel}"
+                adls_fs.get_file_client(remote_key).upload_data(local_file.read_bytes(), overwrite=True)
+                n_az += 1
+            counts["azure_adls"] = n_az
+            _mark("azure_adls", "PUBLISHED", n_az)
+        except Exception as exc:  # noqa: BLE001
+            _mark("azure_adls", "FAILED", 0, f"{type(exc).__name__}: {exc}")
+            errors.append(f"azure_adls: {exc}")
+
+    if "gcp_gcs" in pending:
+        try:
+            from google.cloud import storage
+
+            gcs_bucket = storage.Client(project=config.cloud.gcp_project_id).bucket(config.cloud.gcp_gcs_bucket)
+            n_gcp = 0
+            for local_file in files:
+                rel = local_file.relative_to(layer_dir).as_posix()
+                remote_key = f"{layer_prefix.strip('/')}/{rel}"
+                gcs_bucket.blob(remote_key).upload_from_filename(str(local_file))
+                n_gcp += 1
+            counts["gcp_gcs"] = n_gcp
+            _mark("gcp_gcs", "PUBLISHED", n_gcp)
+        except Exception as exc:  # noqa: BLE001
+            _mark("gcp_gcs", "FAILED", 0, f"{type(exc).__name__}: {exc}")
+            errors.append(f"gcp_gcs: {exc}")
+
+    if errors:
+        raise RuntimeError(f"Publicación cloud incompleta para '{layer_prefix}': {'; '.join(errors)}")
 
     logger.info("Sincronización cloud completada para '%s': %s", layer_prefix, counts)
     return counts

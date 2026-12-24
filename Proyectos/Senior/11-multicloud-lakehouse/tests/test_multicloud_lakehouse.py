@@ -65,10 +65,19 @@ def test_multicloud_e2e_uniform_delta_and_iceberg_with_cross_cloud_dedup(tmp_pat
     iceberg_doc = json.loads(iceberg_meta.read_text(encoding="utf-8"))
     assert iceberg_doc["format-version"] == 2
     assert len(iceberg_doc["snapshots"]) == 1
-    iceberg_parquet = iceberg_doc["snapshots"][0]["data-files"][0]["file-path"]
+    assert "manifest-list" in iceberg_doc["snapshots"][0]
+    assert Path(iceberg_doc["snapshots"][0]["manifest-list"]).exists()
+
+    # Lectura externa real con Apache PyIceberg StaticTable (sin usar estado privado _table_state.json)
+    from pyiceberg.table import StaticTable
+
+    st = StaticTable.from_metadata(iceberg_meta.resolve().as_posix())
+    iceberg_files = [t.file.file_path for t in st.scan().plan_files()]
+    assert len(iceberg_files) == 1
+    iceberg_parquet = Path(iceberg_files[0]).resolve()
 
     delta_lines = [json.loads(ln) for ln in delta_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    delta_add = [a["add"]["path"] for a in delta_lines if "add" in a][0]
+    delta_add = (silver_dir / [a["add"]["path"] for a in delta_lines if "add" in a][0]).resolve()
     assert delta_add == iceberg_parquet  # Cero duplicación física de Parquet (UniForm/XTable)
 
     # Catálogo central: 3 tablas (bronze, silver, gold), 6 snapshots (3x Delta + 3x Iceberg) y 5 aristas de linaje
@@ -363,4 +372,358 @@ def test_rust_fallback_parity_and_concurrent_catalog_wal(
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(_auth_worker, range(24)))
     assert all(results)
+
+
+def test_s3_pagination_nested_paths_and_iceberg_history_preserved_across_format_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+    from multicloud_lakehouse.storage import _download_aws_sources
+
+    csv_a = (PROJECT_ROOT / "data" / "sources" / "aws_s3" / "orders_aws.csv").read_bytes()
+    csv_b = csv_a.replace(b"MC-2025-0001", b"MC-2025-9901")
+
+    calls: list[dict] = []
+
+    class _PagedS3:
+        def list_objects_v2(self, **kwargs: object) -> dict:
+            calls.append(dict(kwargs))
+            if "ContinuationToken" not in kwargs:
+                return {
+                    "Contents": [{"Key": "raw/2025/03/01/orders.csv", "Size": len(csv_a)}],
+                    "IsTruncated": True,
+                    "NextContinuationToken": "tok-page-2",
+                }
+            return {
+                "Contents": [{"Key": "raw/2025/03/02/orders.csv", "Size": len(csv_b)}],
+                "IsTruncated": False,
+            }
+
+        def download_file(self, bucket: str, key: str, dst: str) -> None:
+            Path(dst).write_bytes(csv_a if "03/01" in key else csv_b)
+
+    fake_boto3 = types.ModuleType("boto3")
+    fake_boto3.client = lambda svc, region_name=None: _PagedS3()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+
+    cfg = _make_cfg(tmp_path / "paged", execution_mode="cloud")
+    objs = _download_aws_sources(cfg, tmp_path / "stage")
+    assert len(calls) == 2
+    assert len(objs) == 2
+    assert objs[0].local_path != objs[1].local_path
+    assert objs[0].local_path.read_bytes() != objs[1].local_path.read_bytes()
+
+    # Cambiar both -> delta -> iceberg preserva los snapshots previos de Iceberg
+    tdir = tmp_path / "preserve_iceberg"
+    t0 = pa.Table.from_pylist([{"id": "1", "v": 1}])
+    t1 = pa.Table.from_pylist([{"id": "1", "v": 2}])
+    t2 = pa.Table.from_pylist([{"id": "1", "v": 3}])
+    write_open_table(tdir, "t", "silver", t0, format_mode="both")
+    write_open_table(tdir, "t", "silver", t1, format_mode="delta")
+    c2 = write_open_table(tdir, "t", "silver", t2, format_mode="iceberg")
+    assert c2.iceberg_metadata_path is not None
+    meta = json.loads((tdir / c2.iceberg_metadata_path).read_text(encoding="utf-8"))
+    assert len(meta["snapshots"]) == 2
+
+
+def test_audit_fixes_iceberg_external_bronze_reconstruct_concurrency_ties_and_fx_finops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import concurrent.futures
+    import multicloud_lakehouse.table_formats as tf_mod
+    from multicloud_lakehouse.finops import CloudRateCard
+    from multicloud_lakehouse.pipeline import reconstruct_silver_from_bronze
+
+    # 1. Compatibilidad Iceberg v2 externa: borrar _table_state.json y leer igual vía PyIceberg StaticTable
+    cfg = _make_cfg(tmp_path / "ext_run")
+    run_multicloud_lakehouse(cfg)
+    silver_dir = tmp_path / "ext_run" / "lakehouse" / "silver" / "orders_unified"
+    (silver_dir / "_table_state.json").unlink()
+    ext_rows = read_open_table_version(silver_dir).to_pylist()
+    assert len(ext_rows) == 11
+
+    # 2. Bronze completo (currency + discount_pct + customer_email_sha) permite reconstruir Silver exactamente
+    bronze_dir = tmp_path / "ext_run" / "lakehouse" / "bronze" / "orders_raw"
+    bronze_tbl = read_open_table_version(bronze_dir)
+    assert {"raw_currency", "raw_discount_pct", "customer_email_sha"}.issubset(set(bronze_tbl.column_names))
+    rebuilt_silver = reconstruct_silver_from_bronze(bronze_tbl)
+    assert rebuilt_silver == sorted(ext_rows, key=lambda r: r["order_id"])
+
+    # 3. Escritura concurrente coordinada + recuperación ante fallo intermedio
+    conc_dir = tmp_path / "concurrent_tbl"
+
+    def _writer(i: int) -> int:
+        tbl = pa.Table.from_pylist([{"id": str(i), "val": i * 10}])
+        commit = write_open_table(conc_dir, "conc", "silver", tbl, format_mode="both")
+        return commit.version
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        versions = sorted(pool.map(_writer, range(6)))
+    assert versions == [0, 1, 2, 3, 4, 5]
+
+    # Simular fallo mid-commit al escribir metadatos -> versión previa intacta y lock liberado
+    before_rows = read_open_table_version(conc_dir).to_pylist()
+
+    def _boom(*_args: object, **_kwargs: object) -> tuple[str, str]:
+        raise RuntimeError("simulated mid-commit crash")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tf_mod, "_write_iceberg_v2_metadata", _boom)
+        with pytest.raises(RuntimeError, match="simulated mid-commit crash"):
+            write_open_table(conc_dir, "conc", "silver", pa.Table.from_pylist([{"id": "bad", "val": 999}]), format_mode="iceberg")
+    assert not (conc_dir / ".commit.lock").exists()
+    assert read_open_table_version(conc_dir).to_pylist() == before_rows
+
+    # 4. Empates de deduplicación determinísticos sin importar orden de entrada
+    tie_a = tmp_path / "tie_a"
+    tie_b = tmp_path / "tie_b"
+    row_1 = "T-1,2025-03-10,C-1,a@example.com,EUROPE,cloud_hardware,1,100.0,0,EUR,completed,2025-03-10T10:00:00Z,first"
+    row_2 = "T-1,2025-03-10,C-1,a@example.com,EUROPE,cloud_hardware,3,250.0,5,EUR,completed,2025-03-10T10:00:00Z,second"
+    hdr = "order_id,order_date,customer_id,customer_email,region,category,quantity,unit_price,discount_pct,currency,status,updated_at,notes\n"
+    (tie_a / "aws_s3").mkdir(parents=True)
+    (tie_b / "aws_s3").mkdir(parents=True)
+    (tie_a / "aws_s3" / "t.csv").write_text(hdr + row_1 + "\n" + row_2 + "\n", encoding="utf-8")
+    (tie_b / "aws_s3" / "t.csv").write_text(hdr + row_2 + "\n" + row_1 + "\n", encoding="utf-8")
+
+    run_multicloud_lakehouse(_make_cfg(tmp_path / "out_a", sources_dir=tie_a))
+    run_multicloud_lakehouse(_make_cfg(tmp_path / "out_b", sources_dir=tie_b))
+    rows_a = read_open_table_version(tmp_path / "out_a" / "lakehouse" / "silver" / "orders_unified").to_pylist()
+    rows_b = read_open_table_version(tmp_path / "out_b" / "lakehouse" / "silver" / "orders_unified").to_pylist()
+    assert rows_a == rows_b
+
+    # 5. FX parametrizado por fecha + FinOps regional y distinción ESTIMATED_MODEL vs OBSERVED_BILLING
+    fx_custom = {("EUR", "2025-03-01"): 1.20}
+    run_multicloud_lakehouse(_make_cfg(tmp_path / "out_fx", sources_dir=tie_a), fx_rates=fx_custom)
+    fx_rows = read_open_table_version(tmp_path / "out_fx" / "lakehouse" / "silver" / "orders_unified").to_pylist()
+    assert fx_rows[0]["net_amount_usd"] != rows_a[0]["net_amount_usd"]
+
+    est_eu = estimate_multicloud_tco(region="eu-west-1", effective_date="2026-04-01")
+    est_us = estimate_multicloud_tco(region="us-east-1", effective_date="2026-04-01")
+    assert all(s.cost_basis == "ESTIMATED_MODEL" for s in est_eu)
+    assert est_eu[0].total_monthly_usd > est_us[0].total_monthly_usd
+
+    obs = estimate_multicloud_tco(
+        observed_costs_usd={"aws_single_cloud": 1500.0},
+        rate_cards={"aws_single_cloud": CloudRateCard(25.0, 2.0, 50.0, 90.0, "high_aws_lock_in")},
+    )
+    aws_obs = next(s for s in obs if s.scenario == "aws_single_cloud")
+    assert aws_obs.cost_basis == "OBSERVED_BILLING"
+    assert aws_obs.observed_monthly_usd == 1500.0
+    assert aws_obs.variance_vs_observed_usd is not None
+
+
+def test_audit_round2_schema_change_missing_artifact_and_cloud_publish_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+    from multicloud_lakehouse.catalog import FederatedCatalog
+
+    # 1. Cambio de esquema int32 -> int64 con mismo valor NO debe ser idempotent_noop
+    sch_dir = tmp_path / "schema_change"
+    t_i32 = pa.Table.from_pydict({"n": pa.array([1], type=pa.int32())})
+    t_i64 = pa.Table.from_pydict({"n": pa.array([1], type=pa.int64())})
+    c0 = write_open_table(sch_dir, "nums", "silver", t_i32, format_mode="both")
+    c1 = write_open_table(sch_dir, "nums", "silver", t_i64, format_mode="both")
+    assert c0.idempotent_noop is False
+    assert c1.idempotent_noop is False
+    assert c1.version == 1
+    assert read_open_table_version(sch_dir).schema.field("n").type == pa.int64()
+
+    # 2. Estado sin archivo Parquet físico: repetir escritura NO devuelve no-op y recupera la tabla
+    (sch_dir / c1.parquet_file).unlink()
+    c2 = write_open_table(sch_dir, "nums", "silver", t_i64, format_mode="both")
+    assert c2.idempotent_noop is False
+    assert c2.version == 2
+    assert read_open_table_version(sch_dir).to_pylist() == [{"n": 1}]
+
+    # 3. Fallo en un proveedor cloud (gcp_gcs) tras commit local -> reintento re-publica solo el pendiente
+    aws_csv = (PROJECT_ROOT / "data" / "sources" / "aws_s3" / "orders_aws.csv").read_bytes()
+    az_jsonl = (PROJECT_ROOT / "data" / "sources" / "azure_adls" / "orders_azure.jsonl").read_bytes()
+    gcp_csv = (PROJECT_ROOT / "data" / "sources" / "gcp_gcs" / "orders_gcp.csv").read_bytes()
+    uploads: dict[str, int] = {"aws": 0, "azure": 0, "gcp": 0}
+    fail_gcp = {"active": True}
+
+    class _FakeS3:
+        def list_objects_v2(self, Bucket: str, Prefix: str) -> dict:
+            return {"Contents": [{"Key": "raw/orders_aws.csv", "Size": len(aws_csv)}]}
+
+        def download_file(self, bucket: str, key: str, dst: str) -> None:
+            Path(dst).write_bytes(aws_csv)
+
+        def upload_file(self, src: str, bucket: str, key: str) -> None:
+            uploads["aws"] += 1
+
+    class _FakeFileClient:
+        def download_file(self):
+            return types.SimpleNamespace(readall=lambda: az_jsonl)
+
+        def upload_data(self, data: bytes, overwrite: bool = True) -> None:
+            uploads["azure"] += 1
+
+    class _FakeFSClient:
+        def get_paths(self, path: str):
+            return [types.SimpleNamespace(name="raw/orders_azure.jsonl", is_directory=False, content_length=len(az_jsonl))]
+
+        def get_file_client(self, rel_name: str) -> _FakeFileClient:
+            return _FakeFileClient()
+
+    class _FakeDLService:
+        def __init__(self, account_url: str, credential: object) -> None:
+            pass
+
+        def get_file_system_client(self, container: str) -> _FakeFSClient:
+            return _FakeFSClient()
+
+    class _FakeBlob:
+        def __init__(self, name: str, size: int = 0) -> None:
+            self.name, self.size = name, size
+
+        def download_to_filename(self, dst: str) -> None:
+            Path(dst).write_bytes(gcp_csv)
+
+        def upload_from_filename(self, src: str) -> None:
+            if fail_gcp["active"]:
+                raise ConnectionError("simulated gcp_gcs outage")
+            uploads["gcp"] += 1
+
+    class _FakeGCSBucket:
+        def list_blobs(self, prefix: str):
+            return [_FakeBlob("raw/orders_gcp.csv", len(gcp_csv))]
+
+        def blob(self, name: str) -> _FakeBlob:
+            return _FakeBlob(name)
+
+    class _FakeGCSClient:
+        def __init__(self, project: str) -> None:
+            pass
+
+        def bucket(self, name: str) -> _FakeGCSBucket:
+            return _FakeGCSBucket()
+
+    fake_boto3 = types.ModuleType("boto3")
+    fake_boto3.client = lambda svc, region_name=None: _FakeS3()  # type: ignore[attr-defined]
+    fake_az = types.ModuleType("azure")
+    fake_az_id = types.ModuleType("azure.identity")
+    fake_az_id.DefaultAzureCredential = lambda: object()  # type: ignore[attr-defined]
+    fake_az_st = types.ModuleType("azure.storage")
+    fake_az_dl = types.ModuleType("azure.storage.filedatalake")
+    fake_az_dl.DataLakeServiceClient = _FakeDLService  # type: ignore[attr-defined]
+    fake_az.identity = fake_az_id  # type: ignore[attr-defined]
+    fake_az.storage = fake_az_st  # type: ignore[attr-defined]
+    fake_az_st.filedatalake = fake_az_dl  # type: ignore[attr-defined]
+    fake_google = types.ModuleType("google")
+    fake_gcloud = types.ModuleType("google.cloud")
+    fake_gcs = types.ModuleType("google.cloud.storage")
+    fake_gcs.Client = _FakeGCSClient  # type: ignore[attr-defined]
+    fake_gcloud.storage = fake_gcs  # type: ignore[attr-defined]
+    fake_google.cloud = fake_gcloud  # type: ignore[attr-defined]
+
+    for mod_name, mod_obj in (
+        ("boto3", fake_boto3),
+        ("azure", fake_az),
+        ("azure.identity", fake_az_id),
+        ("azure.storage", fake_az_st),
+        ("azure.storage.filedatalake", fake_az_dl),
+        ("google", fake_google),
+        ("google.cloud", fake_gcloud),
+        ("google.cloud.storage", fake_gcs),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod_obj)
+
+    cfg = _make_cfg(tmp_path / "cloud_retry", execution_mode="cloud")
+    with pytest.raises(RuntimeError, match="gcp_gcs"):
+        run_multicloud_lakehouse(cfg)
+    cat = FederatedCatalog(cfg.catalog_db_path, cfg.catalog_name)
+    assert cat.pending_cloud_providers(f"{cfg.catalog_name}.bronze.orders_raw", 0) == ["gcp_gcs"]
+    aws_before_retry = uploads["aws"]
+
+    # Reintento con gcp_gcs recuperado: aunque bronze fue idempotent_noop, debe completar gcp_gcs sin re-subir aws_s3 de bronze
+    fail_gcp["active"] = False
+    rep = run_multicloud_lakehouse(cfg)
+    assert rep.rows_silver_unique == 11
+    assert uploads["gcp"] > 0
+    assert cat.pending_cloud_providers(f"{cfg.catalog_name}.bronze.orders_raw", 0) == []
+    assert cat.pending_cloud_providers(f"{cfg.catalog_name}.silver.orders_unified", 0) == []
+    assert cat.pending_cloud_providers(f"{cfg.catalog_name}.gold.executive_cloud_kpis", 0) == []
+    # Re-ejecución completamente idempotente ya no re-sube a ningún proveedor
+    tot_before = dict(uploads)
+    run_multicloud_lakehouse(cfg)
+    assert uploads == tot_before and aws_before_retry > 0
+
+
+def test_audit_round3_rebuild_tie_parity_fx_validation_and_multiprocess_os_lock(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+    import sys
+    import time
+    from multicloud_lakehouse.pipeline import reconstruct_silver_from_bronze, resolve_fx_rate
+
+    # 1. Desempate idéntico entre ruta en vivo y reconstruct_silver_from_bronze (cantidades 1 vs 2, misma fecha y nube)
+    dup_src = tmp_path / "dup_tie_src"
+    (dup_src / "aws_s3").mkdir(parents=True)
+    hdr = "order_id,order_date,customer_id,customer_email,region,category,quantity,unit_price,discount_pct,currency,status,updated_at,notes\n"
+    r_q1 = "MC-TIE-1,2025-03-10,C-1,tie@example.com,EUROPE,cloud_hardware,1,100.0,0,EUR,completed,2025-03-10T10:00:00Z,q1"
+    r_q2 = "MC-TIE-1,2025-03-10,C-1,tie@example.com,EUROPE,cloud_hardware,2,100.0,0,EUR,completed,2025-03-10T10:00:00Z,q2"
+    (dup_src / "aws_s3" / "t.csv").write_text(hdr + r_q1 + "\n" + r_q2 + "\n", encoding="utf-8")
+
+    cfg_tie = _make_cfg(tmp_path / "tie_out", sources_dir=dup_src)
+    rep_tie = run_multicloud_lakehouse(cfg_tie)
+    live_silver = read_open_table_version(tmp_path / "tie_out" / "lakehouse" / "silver" / "orders_unified").to_pylist()
+    bronze_tbl = read_open_table_version(tmp_path / "tie_out" / "lakehouse" / "bronze" / "orders_raw")
+    rebuilt = reconstruct_silver_from_bronze(bronze_tbl)
+    assert live_silver == rebuilt
+    assert rep_tie.fx_rates_applied.get("EUR@2025-03-10") == 1.08
+
+    # 2. Tasa negativa / NaN / Inf rechazada explícitamente
+    for bad_rate in (-1.0, 0.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="finita y > 0"):
+            resolve_fx_rate("EUR", "2025-03-10", {("EUR", "2025-03-10"): bad_rate})
+
+    # 3. Fecha anterior a todas las tasas históricas provistas falla con política explícita (sin fallback silencioso a 1.08)
+    with pytest.raises(ValueError, match="No existe tasa FX vigente"):
+        resolve_fx_rate("EUR", "2020-01-01", {("EUR", "2030-01-01"): 1.25})
+    assert resolve_fx_rate("EUR", "2020-01-01", {("EUR", "2030-01-01"): 1.25}, missing_rate_policy="default_fallback") == 1.08
+
+    # 4. Lock exclusivo entre DOS PROCESOS reales: B no entra mientras A siga activo aunque stale_seconds=0.05 y A dure 0.25s
+    lock_dir = tmp_path / "mp_lock"
+    lock_dir.mkdir()
+    events_log = tmp_path / "mp_events.log"
+    worker_code = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from multicloud_lakehouse.table_formats import _commit_lock\n"
+        "d, logf, tag, hold = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], float(sys.argv[4])\n"
+        "with _commit_lock(d, timeout_seconds=10.0, stale_seconds=0.05):\n"
+        "    with logf.open('a', encoding='utf-8') as f:\n"
+        "        f.write(f'{tag}:enter\\n')\n"
+        "    time.sleep(hold)\n"
+        "    with logf.open('a', encoding='utf-8') as f:\n"
+        "        f.write(f'{tag}:exit\\n')\n"
+    )
+    proc_a = subprocess.Popen([sys.executable, "-c", worker_code, str(lock_dir), str(events_log), "A", "0.35"])
+    proc_b: subprocess.Popen[bytes] | None = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if events_log.exists() and "A:enter" in events_log.read_text(encoding="utf-8"):
+                break
+            time.sleep(0.01)
+        time.sleep(0.08)  # A ya superó stale_seconds=0.05 pero sigue vivo dentro del lock
+        proc_b = subprocess.Popen([sys.executable, "-c", worker_code, str(lock_dir), str(events_log), "B", "0.05"])
+        assert proc_a.wait(timeout=10) == 0
+        assert proc_b.wait(timeout=10) == 0
+    finally:
+        if proc_a.poll() is None:
+            proc_a.kill()
+            proc_a.wait(timeout=5)
+        if proc_b is not None and proc_b.poll() is None:
+            proc_b.kill()
+            proc_b.wait(timeout=5)
+    lines = [ln.strip() for ln in events_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert lines == ["A:enter", "A:exit", "B:enter", "B:exit"]
+
+
 

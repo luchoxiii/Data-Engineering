@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS audit_access_log (
     decision TEXT NOT NULL,
     event_utc TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS cloud_publish_status (
+    table_fqn TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    cloud_provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    files_uploaded INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NOT NULL DEFAULT '',
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (table_fqn, version, cloud_provider)
+);
 """
 
 DEFAULT_RBAC_POLICIES: tuple[tuple[str, str, str], ...] = (
@@ -156,7 +167,11 @@ class FederatedCatalog:
 
         fqn = f"{self.catalog_name}.{commit.layer}.{commit.table_name}"
         now_utc = datetime.now(timezone.utc).isoformat()
-        formats = ["delta", "iceberg_v2"] if format_mode == "both" else [format_mode]
+        formats = (
+            ["delta", "iceberg_v2"]
+            if format_mode == "both"
+            else ["iceberg_v2" if format_mode == "iceberg" else format_mode]
+        )
 
         with closing(self._connect()) as conn:
             conn.execute(
@@ -213,6 +228,7 @@ class FederatedCatalog:
                     ),
                 )
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         return fqn
 
     def register_lineage(
@@ -239,6 +255,53 @@ class FederatedCatalog:
                 (upstream_cloud, upstream_uri, downstream_table, snapshot_version, source_sha256, now_utc),
             )
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+    def record_cloud_publish(
+        self,
+        table_fqn: str,
+        version: int,
+        cloud_provider: str,
+        status: str,
+        files_uploaded: int = 0,
+        error_message: str = "",
+    ) -> None:
+        now_utc = datetime.now(timezone.utc).isoformat()
+        with closing(self._connect()) as conn:
+            conn.execute(
+                """
+                INSERT INTO cloud_publish_status (
+                    table_fqn, version, cloud_provider, status, files_uploaded, error_message, updated_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(table_fqn, version, cloud_provider) DO UPDATE SET
+                    status = excluded.status,
+                    files_uploaded = excluded.files_uploaded,
+                    error_message = excluded.error_message,
+                    updated_utc = excluded.updated_utc
+                """,
+                (table_fqn, int(version), cloud_provider, status, int(files_uploaded), error_message[:500], now_utc),
+            )
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+    def pending_cloud_providers(
+        self,
+        table_fqn: str,
+        version: int,
+        providers: tuple[str, ...] = ("aws_s3", "azure_adls", "gcp_gcs"),
+    ) -> list[str]:
+        with closing(self._connect()) as conn:
+            published = {
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT cloud_provider FROM cloud_publish_status
+                    WHERE table_fqn = ? AND version = ? AND status = 'PUBLISHED'
+                    """,
+                    (table_fqn, int(version)),
+                ).fetchall()
+            }
+        return [p for p in providers if p not in published]
 
     def get_summary(self) -> CatalogSummary:
         with closing(self._connect()) as conn:

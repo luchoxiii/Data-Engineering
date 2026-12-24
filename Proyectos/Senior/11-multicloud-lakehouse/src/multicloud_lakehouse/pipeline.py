@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import dataclasses
+import hashlib
 import json
 import math
 import sys
@@ -13,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import pyarrow as pa
 
@@ -58,9 +59,57 @@ VALID_CATEGORIES = frozenset({"cloud_hardware", "analytics_license", "security_s
 VALID_CURRENCIES = frozenset({"USD", "EUR"})
 VALID_STATUSES = frozenset({"completed", "cancelled"})
 FX_TO_USD: dict[str, float] = {"USD": 1.0, "EUR": 1.08}
+DATED_FX_TO_USD: dict[tuple[str, str], float] = {
+    ("USD", "2025-01-01"): 1.0,
+    ("EUR", "2025-01-01"): 1.08,
+}
 MAX_QUANTITY = 100_000
 MAX_UNIT_PRICE = 1_000_000.0
 MAX_NOTES_LEN = 500
+
+
+def resolve_fx_rate(
+    currency: str,
+    order_date: str,
+    fx_rates: Mapping[Any, float] | None = None,
+    *,
+    missing_rate_policy: str = "raise",
+) -> float:
+    """Resuelve tasa FX a USD parametrizada por (moneda, fecha), validando finitud > 0 y política explícita ante períodos sin tasa."""
+    if missing_rate_policy not in {"raise", "default_fallback"}:
+        raise ValueError(f"missing_rate_policy inválida: '{missing_rate_policy}'. Use 'raise' o 'default_fallback'.")
+    cur = currency.strip().upper()
+    if cur == "USD":
+        return 1.0
+
+    def _validate_rate(raw_rate: float) -> float:
+        rate = float(raw_rate)
+        if not math.isfinite(rate) or rate <= 0.0:
+            raise ValueError(f"Tasa FX inválida para '{cur}' ({order_date}): debe ser finita y > 0, recibida {raw_rate!r}.")
+        return rate
+
+    table: Mapping[Any, float] = fx_rates if fx_rates is not None else DATED_FX_TO_USD
+    if (cur, order_date) in table:
+        return _validate_rate(table[(cur, order_date)])
+    dated_candidates = [
+        (str(key[1]), float(rate))
+        for key, rate in table.items()
+        if isinstance(key, tuple) and len(key) == 2 and str(key[0]).upper() == cur and str(key[1]) <= order_date
+    ]
+    if dated_candidates:
+        dated_candidates.sort(key=lambda item: item[0])
+        return _validate_rate(dated_candidates[-1][1])
+    if cur in table:
+        return _validate_rate(table[cur])
+    if fx_rates is not None and missing_rate_policy == "raise":
+        raise ValueError(
+            f"No existe tasa FX vigente para currency='{cur}' en o antes de '{order_date}' en la tabla provista."
+        )
+    if missing_rate_policy == "default_fallback" or fx_rates is None:
+        if cur in FX_TO_USD:
+            return _validate_rate(FX_TO_USD[cur])
+    raise ValueError(f"Tasa FX no definida para currency='{cur}' en fecha '{order_date}'.")
+
 
 BRONZE_ARROW_SCHEMA = pa.schema(
     [
@@ -70,12 +119,16 @@ BRONZE_ARROW_SCHEMA = pa.schema(
         pa.field("order_date", pa.string(), nullable=False),
         pa.field("customer_id", pa.string(), nullable=False),
         pa.field("customer_email_masked", pa.string(), nullable=False),
+        pa.field("customer_email_sha", pa.string(), nullable=False),
         pa.field("region", pa.string(), nullable=False),
         pa.field("category", pa.string(), nullable=False),
+        pa.field("raw_currency", pa.string(), nullable=False),
         pa.field("raw_quantity", pa.string(), nullable=False),
         pa.field("raw_unit_price", pa.string(), nullable=False),
+        pa.field("raw_discount_pct", pa.string(), nullable=False),
         pa.field("status", pa.string(), nullable=False),
         pa.field("updated_at", pa.string(), nullable=False),
+        pa.field("notes", pa.string(), nullable=False),
     ]
 )
 
@@ -129,6 +182,7 @@ class MultiCloudRunReport:
     duration_ms: float
     catalog: CatalogSummary
     cloud_row_breakdown: dict[str, int] = field(default_factory=dict)
+    fx_rates_applied: dict[str, float] = field(default_factory=dict)
     rust_acceleration: dict[str, bool] = field(default_factory=rust_acceleration_status)
 
 
@@ -232,9 +286,158 @@ def _export_quarantine(rows: list[dict[str, str]], quarantine_dir: Path) -> Path
     return out_path
 
 
+def _build_silver_candidate(
+    *,
+    order_id: str,
+    order_date: str,
+    customer_id: str,
+    customer_email_sha: str,
+    cloud_origin: str,
+    region: str,
+    category: str,
+    currency: str,
+    quantity: int,
+    unit_price: float,
+    discount_pct: float,
+    net_amount_usd: float,
+    status: str,
+    updated_at_utc: str,
+) -> dict[str, Any]:
+    """Construye la representación canónica única de Silver compartida entre la ruta en vivo y la reconstrucción."""
+    return {
+        "order_id": order_id,
+        "order_date": order_date,
+        "customer_id": customer_id,
+        "customer_email_sha": customer_email_sha,
+        "cloud_origin": cloud_origin,
+        "region": region,
+        "category": category,
+        "currency": currency,
+        "quantity": quantity,
+        "unit_price": round(unit_price, 2),
+        "discount_pct": round(discount_pct, 2),
+        "net_amount_usd": net_amount_usd,
+        "status": status,
+        "updated_at_utc": updated_at_utc,
+    }
+
+
+def _canonical_tie_hash(candidate: dict[str, Any]) -> str:
+    """Calcula el hash determinístico sobre la representación canónica exacta de Silver (mismos campos en vivo y rebuild)."""
+    canonical_fields = (
+        "order_id",
+        "order_date",
+        "customer_id",
+        "customer_email_sha",
+        "cloud_origin",
+        "region",
+        "category",
+        "currency",
+        "quantity",
+        "unit_price",
+        "discount_pct",
+        "net_amount_usd",
+        "status",
+        "updated_at_utc",
+    )
+    payload = {k: candidate[k] for k in canonical_fields}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def reconstruct_silver_from_bronze(
+    bronze_table: pa.Table,
+    fx_rates: Mapping[Any, float] | None = None,
+    *,
+    missing_rate_policy: str = "raise",
+) -> list[dict[str, Any]]:
+    """Reconstruye los registros Silver válidos desde Bronze usando la misma función canónica de desempate que el pipeline en vivo."""
+    rows = bronze_table.to_pylist()
+    best_by_order: dict[str, tuple[datetime, str, str, dict[str, Any]]] = {}
+    for row in rows:
+        raw_oid = str(row.get("order_id", "")).strip()
+        oid = raw_oid.upper()
+        odate = str(row.get("order_date", "")).strip()
+        raw_cid = str(row.get("customer_id", "")).strip()
+        cid = raw_cid.upper()
+        email_sha = str(row.get("customer_email_sha", "")).strip()
+        region = str(row.get("region", "")).strip().upper()
+        category = str(row.get("category", "")).strip().lower()
+        currency = str(row.get("raw_currency", "")).strip().upper()
+        status = str(row.get("status", "")).strip().lower()
+        notes = str(row.get("notes", ""))
+
+        if (
+            is_null_sentinel(raw_oid)
+            or len(oid) > 64
+            or is_null_sentinel(raw_cid)
+            or len(cid) > 64
+            or len(email_sha) != 64
+            or region not in VALID_REGIONS
+            or category not in VALID_CATEGORIES
+            or currency not in VALID_CURRENCIES
+            or status not in VALID_STATUSES
+            or len(notes) > MAX_NOTES_LEN
+        ):
+            continue
+        try:
+            validate_iso_date(odate)
+            parsed_ts = parse_utc_timestamp(str(row.get("updated_at", "")))
+            qf = float(str(row.get("raw_quantity", "")).strip())
+            price_val = float(str(row.get("raw_unit_price", "")).strip())
+            raw_d = str(row.get("raw_discount_pct", "")).strip()
+            disc_val = 0.0 if raw_d == "" else float(raw_d)
+        except ValueError:
+            continue
+        if (
+            not math.isfinite(qf)
+            or qf <= 0
+            or qf > MAX_QUANTITY
+            or qf % 1 != 0
+            or not math.isfinite(price_val)
+            or price_val <= 0.0
+            or price_val > MAX_UNIT_PRICE
+            or not math.isfinite(disc_val)
+            or disc_val < 0.0
+            or disc_val > 100.0
+        ):
+            continue
+        qty_val = int(qf)
+        gross_orig = round(qty_val * price_val, 2)
+        net_orig = round(gross_orig * (1.0 - disc_val / 100.0), 2)
+        fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy)
+        net_usd = round(net_orig * fx, 2)
+        if not math.isfinite(gross_orig) or not math.isfinite(net_usd):
+            continue
+        cand = _build_silver_candidate(
+            order_id=oid,
+            order_date=odate,
+            customer_id=cid,
+            customer_email_sha=email_sha,
+            cloud_origin=str(row["cloud_origin"]),
+            region=region,
+            category=category,
+            currency=currency,
+            quantity=qty_val,
+            unit_price=price_val,
+            discount_pct=disc_val,
+            net_amount_usd=net_usd,
+            status=status,
+            updated_at_utc=parsed_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        tie_sha = _canonical_tie_hash(cand)
+        key = (parsed_ts, cand["cloud_origin"], tie_sha)
+        prev = best_by_order.get(oid)
+        if prev is None or key > prev[:3]:
+            best_by_order[oid] = (parsed_ts, cand["cloud_origin"], tie_sha, cand)
+    return [best_by_order[k][3] for k in sorted(best_by_order.keys())]
+
+
 def run_multicloud_lakehouse(
     config: MultiCloudConfig,
     actor_role: str | None = None,
+    fx_rates: Mapping[Any, float] | None = None,
+    *,
+    missing_rate_policy: str = "raise",
 ) -> MultiCloudRunReport:
     """Ejecuta el flujo Medallion Multi-Cloud completo (AWS S3 + Azure ADLS + GCP GCS -> Delta + Iceberg v2)."""
     t0 = time.perf_counter()
@@ -254,7 +457,18 @@ def run_multicloud_lakehouse(
         all_raw.extend(recs)
         cloud_counts[src.cloud_zone] += len(recs)
 
-    # 1. Capa BRONZE (inmutable, preserva payload crudo sin PII en claro: email enmascarado en bronze)
+    # 1. Capa BRONZE (contrato completo reconstruible hacia Silver, sin PII en claro: email enmascarado + hash SHA-256)
+    sorted_raw = sorted(
+        all_raw,
+        key=lambda x: (
+            x["cloud_origin"],
+            x.get("order_id", ""),
+            x.get("updated_at", ""),
+            x.get("unit_price", ""),
+            x.get("quantity", ""),
+        ),
+    )
+    bronze_email_shas = hash_pii_emails_batch([r.get("customer_email", "") for r in sorted_raw]) if sorted_raw else []
     bronze_rows = [
         {
             "cloud_origin": r["cloud_origin"],
@@ -263,14 +477,18 @@ def run_multicloud_lakehouse(
             "order_date": r.get("order_date", ""),
             "customer_id": r.get("customer_id", ""),
             "customer_email_masked": mask_email_for_quarantine(r.get("customer_email", "")),
+            "customer_email_sha": email_sha if validate_email(r.get("customer_email", "").strip()) else "",
             "region": r.get("region", ""),
             "category": r.get("category", ""),
+            "raw_currency": r.get("currency", ""),
             "raw_quantity": r.get("quantity", ""),
             "raw_unit_price": r.get("unit_price", ""),
+            "raw_discount_pct": r.get("discount_pct", ""),
             "status": r.get("status", ""),
             "updated_at": r.get("updated_at", ""),
+            "notes": r.get("notes", ""),
         }
-        for r in sorted(all_raw, key=lambda x: (x["cloud_origin"], x.get("order_id", ""), x.get("updated_at", "")))
+        for r, email_sha in zip(sorted_raw, bronze_email_shas)
     ]
     bronze_table = pa.Table.from_pylist(bronze_rows, schema=BRONZE_ARROW_SCHEMA)
     bronze_dir = safe_subpath(config.lakehouse_root_dir, "bronze", "orders_raw")
@@ -278,17 +496,21 @@ def run_multicloud_lakehouse(
         bronze_dir, "orders_raw", "bronze", bronze_table, format_mode=config.table_format_mode, partition_columns=("cloud_origin",)
     )
     bronze_fqn = catalog.register_commit(bronze_commit, bronze_dir.as_posix(), config.table_format_mode, actor_role=role)
-    if config.execution_mode == "cloud" and not bronze_commit.idempotent_noop:
-        publish_lakehouse_layer_to_clouds(config, bronze_dir, "bronze/orders_raw")
+    if config.execution_mode == "cloud":
+        publish_lakehouse_layer_to_clouds(
+            config, bronze_dir, "bronze/orders_raw", catalog=catalog, table_fqn=bronze_fqn, version=bronze_commit.version
+        )
     for src in sources:
         catalog.register_lineage(src.cloud_zone, src.logical_uri, bronze_fqn, bronze_commit.version, src.sha256_hex)
 
-    # 2. Capa SILVER (validación estricta + deduplicación global cross-cloud por updated_at + PII SHA-256)
-    best_by_order: dict[str, tuple[datetime, str, dict[str, Any]]] = {}
+    # 2. Capa SILVER (validación estricta + deduplicación global cross-cloud determinística + PII SHA-256)
+    best_by_order: dict[str, tuple[datetime, str, str, dict[str, Any]]] = {}
     quarantine_rows: list[dict[str, str]] = []
     duplicates_resolved = 0
+    fx_rates_applied: dict[str, float] = {}
+    all_raw_shas = hash_pii_emails_batch([r.get("customer_email", "") for r in all_raw]) if all_raw else []
 
-    for row in all_raw:
+    for row, row_email_sha in zip(all_raw, all_raw_shas):
         reasons: list[str] = []
         raw_oid = row.get("order_id", "").strip()
         oid = raw_oid.upper()
@@ -358,7 +580,9 @@ def run_multicloud_lakehouse(
 
         gross_orig = round(qty_val * price_val, 2) if not reasons else 0.0
         net_orig = round(gross_orig * (1.0 - disc_val / 100.0), 2) if not reasons else 0.0
-        fx = FX_TO_USD.get(currency, 1.0)
+        fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy) if not reasons else 1.0
+        if not reasons:
+            fx_rates_applied[f"{currency}@{odate}"] = fx
         net_usd = round(net_orig * fx, 2) if not reasons else 0.0
         if not reasons and (not math.isfinite(gross_orig) or not math.isfinite(net_usd)):
             reasons.append("numeric_overflow")
@@ -369,37 +593,34 @@ def run_multicloud_lakehouse(
             quarantine_rows.append(q)
             continue
 
-        candidate = {
-            "order_id": oid,
-            "order_date": odate,
-            "customer_id": cid,
-            "customer_email": email,
-            "cloud_origin": row["cloud_origin"],
-            "region": region,
-            "category": category,
-            "currency": currency,
-            "quantity": qty_val,
-            "unit_price": round(price_val, 2),
-            "discount_pct": round(disc_val, 2),
-            "net_amount_usd": net_usd,
-            "status": status,
-            "updated_at_utc": parsed_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
+        candidate = _build_silver_candidate(
+            order_id=oid,
+            order_date=odate,
+            customer_id=cid,
+            customer_email_sha=row_email_sha,
+            cloud_origin=row["cloud_origin"],
+            region=region,
+            category=category,
+            currency=currency,
+            quantity=qty_val,
+            unit_price=price_val,
+            discount_pct=disc_val,
+            net_amount_usd=net_usd,
+            status=status,
+            updated_at_utc=parsed_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        tie_sha = _canonical_tie_hash(candidate)
+        cand_key = (parsed_ts, row["cloud_origin"], tie_sha)
         prev = best_by_order.get(oid)
         if prev is not None:
             duplicates_resolved += 1
-            prev_ts, prev_cloud, _ = prev
-            if (parsed_ts, row["cloud_origin"]) >= (prev_ts, prev_cloud):
-                best_by_order[oid] = (parsed_ts, row["cloud_origin"], candidate)
+            prev_key = (prev[0], prev[1], prev[2])
+            if cand_key > prev_key:
+                best_by_order[oid] = (parsed_ts, row["cloud_origin"], tie_sha, candidate)
         else:
-            best_by_order[oid] = (parsed_ts, row["cloud_origin"], candidate)
+            best_by_order[oid] = (parsed_ts, row["cloud_origin"], tie_sha, candidate)
 
-    silver_records = [best_by_order[k][2] for k in sorted(best_by_order.keys())]
-    if silver_records:
-        email_hashes = hash_pii_emails_batch([r["customer_email"] for r in silver_records])
-        for rec, sha in zip(silver_records, email_hashes):
-            rec["customer_email_sha"] = sha
-            del rec["customer_email"]
+    silver_records = [best_by_order[k][3] for k in sorted(best_by_order.keys())]
 
     _export_quarantine(quarantine_rows, config.quarantine_dir)
 
@@ -409,8 +630,10 @@ def run_multicloud_lakehouse(
         silver_dir, "orders_unified", "silver", silver_table, format_mode=config.table_format_mode, partition_columns=("order_date",)
     )
     silver_fqn = catalog.register_commit(silver_commit, silver_dir.as_posix(), config.table_format_mode, actor_role=role)
-    if config.execution_mode == "cloud" and not silver_commit.idempotent_noop:
-        publish_lakehouse_layer_to_clouds(config, silver_dir, "silver/orders_unified")
+    if config.execution_mode == "cloud":
+        publish_lakehouse_layer_to_clouds(
+            config, silver_dir, "silver/orders_unified", catalog=catalog, table_fqn=silver_fqn, version=silver_commit.version
+        )
     catalog.register_lineage("multicloud_lakehouse", bronze_fqn, silver_fqn, silver_commit.version, bronze_commit.content_sha256)
 
     # 3. Capa GOLD (mart ejecutivo multi-cloud en USD por cloud_origin, region y category)
@@ -443,8 +666,10 @@ def run_multicloud_lakehouse(
         gold_dir, "executive_cloud_kpis", "gold", gold_table, format_mode=config.table_format_mode, partition_columns=("cloud_origin",)
     )
     gold_fqn = catalog.register_commit(gold_commit, gold_dir.as_posix(), config.table_format_mode, actor_role=role)
-    if config.execution_mode == "cloud" and not gold_commit.idempotent_noop:
-        publish_lakehouse_layer_to_clouds(config, gold_dir, "gold/executive_cloud_kpis")
+    if config.execution_mode == "cloud":
+        publish_lakehouse_layer_to_clouds(
+            config, gold_dir, "gold/executive_cloud_kpis", catalog=catalog, table_fqn=gold_fqn, version=gold_commit.version
+        )
     catalog.register_lineage("multicloud_lakehouse", silver_fqn, gold_fqn, gold_commit.version, silver_commit.content_sha256)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -481,6 +706,7 @@ def run_multicloud_lakehouse(
         duration_ms=elapsed_ms,
         catalog=summary,
         cloud_row_breakdown=dict(sorted(cloud_counts.items())),
+        fx_rates_applied=dict(sorted(fx_rates_applied.items())),
     )
 
 
@@ -523,6 +749,19 @@ def main(argv: list[str] | None = None) -> int:
                 for err in report.errors:
                     logger.error("Validación fallida: %s", err)
                 return 1
+            return 0
+
+        if args.finops_report and args.format_matrix:
+            print(
+                json.dumps(
+                    {
+                        "finops_report": [dataclasses.asdict(s) for s in estimate_multicloud_tco()],
+                        "format_matrix": evaluate_delta_vs_iceberg(),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
             return 0
 
         if args.finops_report:
