@@ -1,0 +1,43 @@
+glossary_version: "1.0"
+terms:
+  - term: "Net Revenue"
+    domain: finance
+    steward: "steward-finance@enterprise.example"
+    definition: "Monto total facturado de órdenes completadas luego de aplicar descuentos comerciales."
+    formula: "SUM(quantity * unit_price * (1 - discount_pct / 100))"
+    related_datasets: ["orders_silver", "payments_ledger_gold", "executive_revenue_mart"]
+
+  - term: "Customer LTV"
+    domain: customer_360
+    steward: "steward-crm@enterprise.example"
+    definition: "Valor neto acumulado de compras completadas por cliente identificado de forma seudonimizada."
+    formula: "SUM(net_amount_usd) OVER (PARTITION BY customer_id)"
+    related_datasets: ["orders_silver", "executive_revenue_mart"]
+
+  - term: "PII"
+    domain: security_compliance
+    steward: "dpo-privacy@enterprise.example"
+    definition: "Información Personalmente Identificable (emails, teléfonos) sujeta a cifrado, enmascaramiento y retención acotada."
+    formula: "N/A"
+    related_datasets: ["crm_customers_raw"]
+
+  - term: "Data Steward"
+    domain: governance
+    steward: "data-governance-office@enterprise.example"
+    definition: "Responsable operativo de calidad, definiciones de negocio, clasificación y revisión de accesos de un dominio."
+    formula: "N/A"
+    related_datasets: ["crm_customers_raw", "orders_silver", "payments_ledger_gold", "executive_revenue_mart"]
+
+  - term: "Retention Policy"
+    domain: security_compliance
+    steward: "dpo-privacy@enterprise.example"
+    definition: "Período máximo obligatorio de conservación antes de anonimización o purga verificable (GDPR/LGPD/SOX)."
+    formula: "CURRENT_DATE - record_date <= retention_days"
+    related_datasets: ["crm_customers_raw", "payments_ledger_gold"]
+
+  - term: "Data Quality SLA"
+    domain: governance
+    steward: "data-governance-office@enterprise.example"
+    definition: "Puntaje mínimo aceptable (>= 90%) sobre completitud, unicidad, validez y frescura de un dataset productivo."
+    formula: "100 * passed_expectations / total_expectations"
+    related_datasets: ["orders_silver", "executive_revenue_mart"]

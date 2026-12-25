@@ -1,0 +1,94 @@
+catalog_name: enterprise_prod_catalog
+version: "1.0"
+datasets:
+  - dataset_id: crm_customers_raw
+    display_name: "CRM Customers Raw (Synthetic)"
+    domain: customer_360
+    layer: bronze
+    owner: "vp-customer-data@enterprise.example"
+    steward: "steward-crm@enterprise.example"
+    description: "Maestro sintético de clientes CRM en zona raw con atributos PII restringidos."
+    classification: RESTRICTED_PII
+    retention_days: 365
+    sla_freshness_hours: 24
+    file_name: crm_customers_raw.csv
+    date_column: created_date
+    pii_columns:
+      - customer_email
+      - phone_number
+    glossary_terms:
+      - PII
+      - Data Steward
+      - Retention Policy
+    platform_targets:
+      unity_catalog: "enterprise_prod_catalog.bronze.crm_customers_raw"
+      microsoft_purview: "enterprise/customer_360/crm_customers_raw"
+      gcp_dataplex: "enterprise-governance-lake.bronze_zone.crm_customers_raw"
+
+  - dataset_id: orders_silver
+    display_name: "Retail Orders Silver (Pseudonymized)"
+    domain: commerce
+    layer: silver
+    owner: "head-commerce-data@enterprise.example"
+    steward: "steward-commerce@enterprise.example"
+    description: "Pedidos estandarizados, deduplicados y pseudonimizados (SHA-256) listos para analítica."
+    classification: CONFIDENTIAL
+    retention_days: 1095
+    sla_freshness_hours: 6
+    file_name: orders_silver.csv
+    date_column: order_date
+    pii_columns: []
+    glossary_terms:
+      - Net Revenue
+      - Customer LTV
+      - Data Steward
+      - Data Quality SLA
+    platform_targets:
+      unity_catalog: "enterprise_prod_catalog.silver.orders_silver"
+      microsoft_purview: "enterprise/commerce/orders_silver"
+      gcp_dataplex: "enterprise-governance-lake.silver_zone.orders_silver"
+
+  - dataset_id: payments_ledger_gold
+    display_name: "Payments Audit Ledger Gold"
+    domain: finance
+    layer: gold
+    owner: "cfo-data-office@enterprise.example"
+    steward: "steward-finance@enterprise.example"
+    description: "Libro contable de pagos tokenizados sujeto a retención regulatoria financiera de 7 años."
+    classification: CONFIDENTIAL
+    retention_days: 2555
+    sla_freshness_hours: 1
+    file_name: payments_ledger_gold.csv
+    date_column: settlement_date
+    pii_columns: []
+    glossary_terms:
+      - Net Revenue
+      - Data Steward
+      - Retention Policy
+    platform_targets:
+      unity_catalog: "enterprise_prod_catalog.gold.payments_ledger_gold"
+      microsoft_purview: "enterprise/finance/payments_ledger_gold"
+      gcp_dataplex: "enterprise-governance-lake.gold_zone.payments_ledger_gold"
+
+  - dataset_id: executive_revenue_mart
+    display_name: "Executive Daily Revenue Mart"
+    domain: executive_bi
+    layer: gold
+    owner: "bi-analytics-lead@enterprise.example"
+    steward: "steward-bi@enterprise.example"
+    description: "Indicadores agregados diarios de ingresos por región para consumo BI sin PII."
+    classification: INTERNAL
+    retention_days: 1825
+    sla_freshness_hours: 6
+    file_name: executive_revenue_mart.csv
+    date_column: report_date
+    pii_columns: []
+    glossary_terms:
+      - Net Revenue
+      - Customer LTV
+      - Data Steward
+      - Data Quality SLA
+    platform_targets:
+      unity_catalog: "enterprise_prod_catalog.gold.executive_revenue_mart"
+      microsoft_purview: "enterprise/executive_bi/executive_revenue_mart"
+      gcp_dataplex: "enterprise-governance-lake.gold_zone.executive_revenue_mart"

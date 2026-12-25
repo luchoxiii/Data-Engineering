@@ -1,0 +1,8 @@
+# Dependencias core Enterprise Data Governance (PyYAML + dotenv) y tests
+python-dotenv>=1.0.1,<2.0.0
+PyYAML>=6.0.1,<7.0.0
+pytest>=8.3.0,<10.0.0
+
+# Extras opcionales Great Expectations y dbt-postgres (`pip install -e ".[ge,dbt]"`)
+# great-expectations>=1.0.0,<2.0.0
+# dbt-postgres>=1.10.0,<2.0.0

@@ -1,0 +1,34 @@
+# Matriz RBAC / ABAC corporativa (principio Deny-by-Default + Least Privilege)
+version: "1.0"
+default_decision: DENY
+
+roles:
+  data_steward:
+    description: "Gobierno de metadatos, clasificación, auditoría de calidad y lectura enmascarada."
+    allowed_classifications: ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED_PII"]
+    allowed_actions: ["read_masked", "audit", "manage_metadata", "run_dq"]
+    can_unmask_pii: false
+
+  data_engineer:
+    description: "Construcción de pipelines y transformaciones en capas bronze/silver/gold."
+    allowed_classifications: ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED_PII"]
+    allowed_actions: ["read_masked", "write", "run_dq"]
+    can_unmask_pii: false
+
+  privacy_officer:
+    description: "Oficial de privacidad (DPO) autorizado para auditoría PII y solicitudes de borrado GDPR."
+    allowed_classifications: ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED_PII"]
+    allowed_actions: ["read_masked", "read_unmasked", "audit", "purge_expired"]
+    can_unmask_pii: true
+
+  bi_analyst:
+    description: "Analista BI con acceso exclusivo a marts internos y públicos sin PII."
+    allowed_classifications: ["PUBLIC", "INTERNAL"]
+    allowed_actions: ["read_masked"]
+    can_unmask_pii: false
+
+  compliance_auditor:
+    description: "Auditor interno/externo con acceso solo lectura a reportes, linaje y bitácoras."
+    allowed_classifications: ["PUBLIC", "INTERNAL", "CONFIDENTIAL"]
+    allowed_actions: ["audit"]
+    can_unmask_pii: false

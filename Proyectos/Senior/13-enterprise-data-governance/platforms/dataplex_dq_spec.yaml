@@ -1,0 +1,30 @@
+# Google Cloud Dataplex Auto Data Quality Ruleset (YAML)
+apiVersion: dataplex.googleapis.com/v1
+kind: DataQualitySpec
+metadata:
+  lake: enterprise-governance-lake
+  zone: silver_zone
+  asset: orders_silver
+spec:
+  samplingPercent: 100.0
+  rowFilter: "order_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 90 DAY)"
+  rules:
+    - dimension: UNIQUENESS
+      column: order_id
+      uniquenessExpectation: {}
+    - dimension: COMPLETENESS
+      column: customer_email_sha
+      nonNullExpectation: {}
+    - dimension: VALIDITY
+      column: customer_email_sha
+      regexExpectation:
+        regex: "^[a-f0-9]{64}$"
+    - dimension: VALIDITY
+      column: net_amount_usd
+      rangeExpectation:
+        minValue: "0.01"
+        maxValue: "1000000.0"
+    - dimension: CONSISTENCY
+      column: status
+      setExpectation:
+        values: ["completed", "cancelled"]

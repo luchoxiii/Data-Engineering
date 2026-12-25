@@ -1,0 +1,26 @@
+version: "1.0"
+classifications:
+  PUBLIC:
+    encryption_at_rest: "AES-256"
+    masking_required: false
+    max_retention_days: 3650
+  INTERNAL:
+    encryption_at_rest: "KMS"
+    masking_required: false
+    max_retention_days: 1825
+  CONFIDENTIAL:
+    encryption_at_rest: "CMEK"
+    masking_required: true
+    max_retention_days: 2555
+  RESTRICTED_PII:
+    encryption_at_rest: "CMEK + Column-Level Masking"
+    masking_required: true
+    max_retention_days: 365
+    gdpr_right_to_erasure: true
+
+audit_requirements:
+  log_all_access_decisions: true
+  immutable_audit_retention_days: 2555
+  require_owner_and_steward: true
+  require_quality_suite_per_dataset: true
+  min_dq_score_pct: 90.0

@@ -1,0 +1,2 @@
+[console_scripts]
+governance-platform = data_governance.pipeline:main

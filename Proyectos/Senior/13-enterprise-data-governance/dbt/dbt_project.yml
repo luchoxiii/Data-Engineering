@@ -1,0 +1,17 @@
+name: enterprise_governance_dbt
+version: "1.0.0"
+config-version: 2
+
+profile: enterprise_governance_dbt
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  enterprise_governance_dbt:
+    +materialized: table
+    +tags: ["governance", "gdpr", "daily"]

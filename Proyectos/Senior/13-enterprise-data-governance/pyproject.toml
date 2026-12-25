@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enterprise-data-governance"
+version = "0.1.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = "MIT"
+description = "Plataforma de gobierno y calidad de datos empresarial: catálogo, glosario, clasificación PII, Great Expectations, linaje, RBAC/ABAC, Unity Catalog, Purview, Dataplex y reportes de cumplimiento."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-dotenv>=1.0.1,<2.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+]
+
+[project.optional-dependencies]
+ge = [
+    "great-expectations>=1.0.0,<2.0.0",
+]
+dbt = [
+    "dbt-postgres>=1.10.0,<2.0.0",
+]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[project.scripts]
+governance-platform = "data_governance.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"

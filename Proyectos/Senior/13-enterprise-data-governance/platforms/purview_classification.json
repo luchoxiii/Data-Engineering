@@ -1,0 +1,18 @@
+{
+  "platform": "Microsoft Purview",
+  "account_name": "purview-enterprise-prod",
+  "authentication": "Azure Entra ID / Managed Identity (zero static secrets)",
+  "sensitivity_labels": [
+    { "name": "RESTRICTED_PII", "encryption": "CMEK", "masking": true, "retention_days": 365 },
+    { "name": "CONFIDENTIAL", "encryption": "CMEK", "masking": true, "retention_days": 2555 },
+    { "name": "INTERNAL", "encryption": "KMS", "masking": false, "retention_days": 1825 }
+  ],
+  "custom_classifications": [
+    { "name": "ENTERPRISE.SYNTHETIC_EMAIL_PII", "regex": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,24}$" },
+    { "name": "ENTERPRISE.PSEUDONYMIZED_SHA256", "regex": "^[a-f0-9]{64}$" }
+  ],
+  "collections_rbac": {
+    "enterprise/customer_360": { "data_steward": "DataCurator", "privacy_officer": "DataSourceAdmin" },
+    "enterprise/executive_bi": { "bi_analyst": "DataReader", "compliance_auditor": "CollectionReader" }
+  }
+}

@@ -1,0 +1,108 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: "Zona Bronze raw con datos sintéticos CRM sujetos a masking PII y retención GDPR de 365 días."
+    tables:
+      - name: crm_customers_raw
+        description: "Maestro sintético de clientes CRM en zona raw con atributos PII restringidos."
+        config:
+          meta:
+            owner: "vp-customer-data@enterprise.example"
+            steward: "steward-crm@enterprise.example"
+            classification: "RESTRICTED_PII"
+            retention_days: 365
+            pii: true
+        columns:
+          - name: customer_id
+            data_tests: [not_null, unique]
+          - name: customer_email
+            config:
+              meta: { pii: true, masking_function: "mask_pii_email" }
+          - name: phone_number
+            config:
+              meta: { pii: true, masking_function: "mask_pii_phone" }
+      - name: orders_raw
+        description: "Pedidos crudos de comercio electrónico en zona Bronze."
+        config:
+          meta:
+            owner: "head-commerce-data@enterprise.example"
+            steward: "steward-commerce@enterprise.example"
+            classification: "CONFIDENTIAL"
+            retention_days: 365
+            pii: false
+        columns:
+          - name: order_id
+            data_tests: [not_null]
+          - name: customer_id
+            data_tests: [not_null]
+      - name: payments_raw
+        description: "Eventos crudos de liquidación de pagos tokenizados en zona Bronze."
+        config:
+          meta:
+            owner: "cfo-data-office@enterprise.example"
+            steward: "steward-finance@enterprise.example"
+            classification: "CONFIDENTIAL"
+            retention_days: 365
+            pii: false
+        columns:
+          - name: payment_id
+            data_tests: [not_null]
+          - name: order_id
+            data_tests: [not_null]
+
+models:
+  - name: orders_silver
+    description: "Pedidos estandarizados, deduplicados y pseudonimizados con SHA-256."
+    config:
+      meta:
+        owner: "head-commerce-data@enterprise.example"
+        steward: "steward-commerce@enterprise.example"
+        classification: "CONFIDENTIAL"
+        retention_days: 1095
+        pii: false
+    columns:
+      - name: order_id
+        data_tests: [not_null, unique]
+      - name: customer_email_sha
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["completed", "cancelled"]
+
+  - name: payments_ledger_gold
+    description: "Libro contable de pagos tokenizados sujeto a auditoría financiera de 7 años."
+    config:
+      meta:
+        owner: "cfo-data-office@enterprise.example"
+        steward: "steward-finance@enterprise.example"
+        classification: "CONFIDENTIAL"
+        retention_days: 2555
+        pii: false
+    columns:
+      - name: payment_id
+        data_tests: [not_null, unique]
+      - name: order_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('orders_silver')
+                field: order_id
+
+  - name: executive_revenue_mart
+    description: "Mart ejecutivo diario libre de PII para consumo BI."
+    config:
+      meta:
+        owner: "bi-analytics-lead@enterprise.example"
+        steward: "steward-bi@enterprise.example"
+        classification: "INTERNAL"
+        retention_days: 1825
+        pii: false
+    columns:
+      - name: region
+        data_tests: [not_null]
+      - name: total_net_revenue_usd
+        data_tests: [not_null]

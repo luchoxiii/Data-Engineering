@@ -1,0 +1,74 @@
+# Suites de reglas compatibles con Great Expectations (GE v1 semantics)
+suites:
+  crm_customers_raw:
+    expectation_suite_name: "ge_crm_customers_raw_v1"
+    expectations:
+      - expectation_type: expect_table_row_count_to_be_between
+        dimension: completeness
+        kwargs: { min_value: 1, max_value: 1000000 }
+      - expectation_type: expect_column_values_to_not_be_null
+        dimension: completeness
+        kwargs: { column: customer_id }
+      - expectation_type: expect_column_values_to_be_unique
+        dimension: uniqueness
+        kwargs: { column: customer_id }
+      - expectation_type: expect_column_values_to_match_regex
+        dimension: validity
+        kwargs: { column: customer_email, regex: "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,24}$" }
+      - expectation_type: expect_column_values_to_be_in_set
+        dimension: validity
+        kwargs: { column: region, value_set: ["LATAM", "NORTH_AMERICA", "EUROPE", "APAC"] }
+
+  orders_silver:
+    expectation_suite_name: "ge_orders_silver_v1"
+    expectations:
+      - expectation_type: expect_table_row_count_to_be_between
+        dimension: completeness
+        kwargs: { min_value: 1, max_value: 5000000 }
+      - expectation_type: expect_column_values_to_be_unique
+        dimension: uniqueness
+        kwargs: { column: order_id }
+      - expectation_type: expect_column_values_to_not_be_null
+        dimension: completeness
+        kwargs: { column: customer_email_sha }
+      - expectation_type: expect_column_values_to_match_regex
+        dimension: validity
+        kwargs: { column: customer_email_sha, regex: "^[a-f0-9]{64}$" }
+      - expectation_type: expect_column_values_to_be_between
+        dimension: validity
+        kwargs: { column: net_amount_usd, min_value: 0.01, max_value: 1000000.0 }
+      - expectation_type: expect_column_values_to_be_in_set
+        dimension: consistency
+        kwargs: { column: status, value_set: ["completed", "cancelled"] }
+
+  payments_ledger_gold:
+    expectation_suite_name: "ge_payments_ledger_gold_v1"
+    expectations:
+      - expectation_type: expect_column_values_to_be_unique
+        dimension: uniqueness
+        kwargs: { column: payment_id }
+      - expectation_type: expect_column_values_to_not_be_null
+        dimension: completeness
+        kwargs: { column: order_id }
+      - expectation_type: expect_column_values_to_be_between
+        dimension: validity
+        kwargs: { column: settled_amount_usd, min_value: 0.01, max_value: 1000000.0 }
+      - expectation_type: expect_column_values_to_not_match_regex
+        dimension: security_compliance
+        kwargs: { column: payment_token_sha, regex: "@" }
+
+  executive_revenue_mart:
+    expectation_suite_name: "ge_executive_revenue_mart_v1"
+    expectations:
+      - expectation_type: expect_table_row_count_to_be_between
+        dimension: completeness
+        kwargs: { min_value: 1, max_value: 100000 }
+      - expectation_type: expect_column_values_to_not_be_null
+        dimension: completeness
+        kwargs: { column: region }
+      - expectation_type: expect_column_values_to_be_between
+        dimension: validity
+        kwargs: { column: total_net_revenue_usd, min_value: 0.0, max_value: 100000000.0 }
+      - expectation_type: expect_column_values_to_be_between
+        dimension: consistency
+        kwargs: { column: settled_revenue_usd, min_value: 0.0, max_value: 100000000.0 }

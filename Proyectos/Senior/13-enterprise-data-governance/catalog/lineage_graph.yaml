@@ -1,0 +1,42 @@
+lineage_version: "1.0"
+edges:
+  - upstream_dataset: crm_customers_raw
+    downstream_dataset: orders_silver
+    transformation: "dbt_silver_customer_join_sha256"
+    column_mappings:
+      - source: "customer_id"
+        target: "customer_id"
+        rule: "TRIM + UPPER"
+      - source: "customer_email"
+        target: "customer_email_sha"
+        rule: "SHA256(LOWER(TRIM(customer_email)))"
+
+  - upstream_dataset: orders_silver
+    downstream_dataset: payments_ledger_gold
+    transformation: "dbt_finance_settlement_ledger"
+    column_mappings:
+      - source: "order_id"
+        target: "order_id"
+        rule: "1:1 reference"
+      - source: "net_amount_usd"
+        target: "settled_amount_usd"
+        rule: "ROUND(net_amount_usd, 2)"
+
+  - upstream_dataset: orders_silver
+    downstream_dataset: executive_revenue_mart
+    transformation: "dbt_mart_daily_revenue"
+    column_mappings:
+      - source: "region"
+        target: "region"
+        rule: "GROUP BY"
+      - source: "net_amount_usd"
+        target: "total_net_revenue_usd"
+        rule: "SUM(net_amount_usd)"
+
+  - upstream_dataset: payments_ledger_gold
+    downstream_dataset: executive_revenue_mart
+    transformation: "dbt_mart_reconciliation_check"
+    column_mappings:
+      - source: "settled_amount_usd"
+        target: "settled_revenue_usd"
+        rule: "SUM(settled_amount_usd)"

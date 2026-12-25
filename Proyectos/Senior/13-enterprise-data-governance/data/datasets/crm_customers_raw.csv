@@ -1,0 +1,6 @@
+customer_id,customer_email,phone_number,region,created_date
+CUST-0001,ana.silva@synthetic.example,+54-11-5555-0101,LATAM,2025-02-10
+CUST-0002,bob.smith@synthetic.example,+1-212-555-0102,NORTH_AMERICA,2025-02-18
+CUST-0003,clara.weiss@synthetic.example,+49-30-5555-0103,EUROPE,2025-03-01
+CUST-0004,kenji.sato@synthetic.example,+81-3-5555-0104,APAC,2025-03-15
+CUST-0005,expired.user@synthetic.example,+54-11-5555-0105,LATAM,2023-01-10
