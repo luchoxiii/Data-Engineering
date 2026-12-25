@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise-fintech.example/schemas/transaction_event_v1.schema.json",
+  "title": "FintechTransactionEvent v1.0 (Synthetic / Tokenized PCI-Safe)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tx_id",
+    "account_id",
+    "card_token",
+    "merchant_id",
+    "merchant_category",
+    "country",
+    "currency",
+    "amount",
+    "channel",
+    "event_ts",
+    "schema_version"
+  ],
+  "properties": {
+    "tx_id": { "type": "string", "minLength": 8, "maxLength": 64 },
+    "account_id": { "type": "string", "pattern": "^ACC-SYN-[0-9]{4,8}$" },
+    "card_token": { "type": "string", "pattern": "^TOK-[A-Z0-9]{8,32}$" },
+    "merchant_id": { "type": "string", "minLength": 4, "maxLength": 32 },
+    "merchant_category": {
+      "type": "string",
+      "enum": ["grocery", "retail", "travel", "utilities", "crypto_exchange", "online_gaming", "wire_transfer"]
+    },
+    "country": { "type": "string", "enum": ["US", "AR", "BR", "MX", "ES", "GB", "DE", "JP", "SG"] },
+    "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "ARS", "BRL", "MXN"] },
+    "amount": { "type": "number", "exclusiveMinimum": 0, "maximum": 500000 },
+    "channel": { "type": "string", "enum": ["pos", "ecommerce", "mobile_wallet", "atm", "wire"] },
+    "event_ts": { "type": "string", "format": "date-time" },
+    "schema_version": { "type": "string", "const": "1.0" },
+    "notes": { "type": "string", "maxLength": 200 },
+    "synthetic_label": { "type": "string", "enum": ["normal", "fraud"] }
+  }
+}

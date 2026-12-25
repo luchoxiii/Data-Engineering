@@ -1,0 +1,17 @@
+{
+  "dashboard_name": "Fintech Real-Time Fraud & Risk Operations",
+  "target_bi": ["Looker Studio (BigQuery)", "Grafana / Redshift BI"],
+  "refresh_interval_seconds": 30,
+  "kpis": [
+    { "id": "kpi_throughput", "title": "Throughput (tx/s)", "metric": "throughput_eps", "sla_target": ">= 2000 tx/s" },
+    { "id": "kpi_latency_p95", "title": "Latencia p95 (ms)", "metric": "latency_p95_ms", "sla_target": "< 5 ms" },
+    { "id": "kpi_precision", "title": "Precisión Reglas Fraude", "metric": "rule_precision_pct", "sla_target": ">= 85%" },
+    { "id": "kpi_recall", "title": "Recall Reglas Fraude", "metric": "rule_recall_pct", "sla_target": ">= 85%" }
+  ],
+  "panels": [
+    { "type": "timeseries", "title": "Transacciones vs Alertas por Minuto", "source": "v_transactions_dedup" },
+    { "type": "bar", "title": "Alertas por Regla (Velocity / Travel / High Amount / Risk MCC)", "source": "fintech_fraud_alerts" },
+    { "type": "table", "title": "Top 25 Cuentas de Alto Riesgo (PCI-Tokenized)", "source": "fintech_fraud_alerts" },
+    { "type": "stat", "title": "Duplicados Evitados y Eventos DLQ Fuera de Watermark", "source": "stream_benchmarks" }
+  ]
+}
