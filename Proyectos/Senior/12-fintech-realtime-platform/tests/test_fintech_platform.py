@@ -960,4 +960,48 @@ def test_audit_round3_event_time_retraction_retroactive_velocity_and_historical_
     assert live_alerts_3 == reproc_alerts_3
 
 
+def test_audit_round4_restart_with_skewed_partitions_preserves_slow_partition_travel_state(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_cfg(tmp_path / "skew_restart", num_partitions=4, impossible_travel_seconds=180)
+    b_run1 = InMemoryKafkaBroker(num_partitions=4)
+
+    # Elegir dos cuentas que caigan en particiones distintas
+    acc_slow = "ACC-SYN-00010"
+    p_slow = b_run1._partition(acc_slow)
+    acc_fast = next(f"ACC-SYN-{i:05d}" for i in range(11, 100) if b_run1._partition(f"ACC-SYN-{i:05d}") != p_slow)
+
+    def _ev(tx_id: str, acc: str, country: str, ts: str) -> bytes:
+        return dumps_json_bytes(
+            {
+                "tx_id": tx_id,
+                "account_id": acc,
+                "card_token": "TOK-SYN00010ABCD",
+                "merchant_id": "MRC-0001",
+                "merchant_category": "grocery",
+                "country": country,
+                "currency": "USD",
+                "amount": 35.0,
+                "channel": "pos",
+                "event_ts": ts,
+                "schema_version": "1.0",
+            }
+        )
+
+    # Corrida 1: partición rápida va 1 día adelantada respecto a la partición lenta
+    b_run1.publish(cfg.tx_topic, acc_fast, _ev("TX-FAST-000001", acc_fast, "US", "2025-03-11T14:00:00.000000Z"))
+    b_run1.publish(cfg.tx_topic, acc_slow, _ev("TX-SLOW-000001", acc_slow, "US", "2025-03-10T14:00:00.000000Z"))
+    r1 = process_fintech_stream(b_run1, cfg)
+    assert r1.unique_processed == 2 and r1.alerts_generated == 0
+
+    # Reinicio (Corrida 2): nuevo evento en partición lenta cambia de país a los 45s -> DEBE disparar IMPOSSIBLE_TRAVEL
+    b_run2 = InMemoryKafkaBroker(num_partitions=4)
+    b_run2.publish(cfg.tx_topic, acc_slow, _ev("TX-SLOW-000002", acc_slow, "AR", "2025-03-10T14:00:45.000000Z"))
+    r2 = process_fintech_stream(b_run2, cfg)
+    assert r2.unique_processed == 1
+    assert r2.alerts_generated == 1
+    assert r2.alerts_by_rule.get("IMPOSSIBLE_TRAVEL") == 1
+
+
+
 

@@ -842,7 +842,6 @@ def process_fintech_stream(
             st.tx_count = int(cnt_row)
             st.amount_sum_usd = float(sum_row)
 
-        global_max_dt: datetime | None = None
         for part_row, max_ts_row in conn.execute(
             "SELECT partition_id, MAX(event_ts) FROM transactions_ledger GROUP BY partition_id"
         ).fetchall():
@@ -851,46 +850,47 @@ def process_fintech_stream(
             ev_dt = datetime.fromisoformat(str(max_ts_row).replace("Z", "+00:00"))
             ev_dt = ev_dt.replace(tzinfo=timezone.utc) if ev_dt.tzinfo is None else ev_dt.astimezone(timezone.utc)
             partition_max_ts[int(part_row)] = ev_dt
-            if global_max_dt is None or ev_dt > global_max_dt:
-                global_max_dt = ev_dt
 
-        if global_max_dt is not None:
+        if partition_max_ts:
             lookback_s = max(config.velocity_window_seconds, config.impossible_travel_seconds) + config.allowed_lateness_seconds + 60
-            cutoff_iso = (global_max_dt - timedelta(seconds=lookback_s)).strftime("%Y-%m-%dT%H:%M:%S")
             window_counts: dict[str, int] = defaultdict(int)
             window_sums: dict[str, float] = defaultdict(float)
-            for tx_id_row, acc_id_row, country_row, mcc_row, amt_row, score_row, rules_row, ev_ts_row in conn.execute(
-                """
-                SELECT tx_id, account_id, country, merchant_category, amount_usd, risk_score, triggered_rules, event_ts
-                FROM transactions_ledger
-                WHERE event_ts >= ?
-                ORDER BY event_ts ASC, tx_id ASC
-                """,
-                (cutoff_iso,),
-            ).fetchall():
-                ev_dt = datetime.fromisoformat(str(ev_ts_row).replace("Z", "+00:00"))
-                ev_dt = ev_dt.replace(tzinfo=timezone.utc) if ev_dt.tzinfo is None else ev_dt.astimezone(timezone.utc)
-                ev_epoch = ev_dt.timestamp()
-                st = account_states[acc_id_row]
-                r_tuple = tuple(x for x in str(rules_row or "").split(",") if x)
-                st.timeline.append(
-                    TimelineEvent(
-                        event_epoch=ev_epoch,
-                        tx_id=str(tx_id_row),
-                        amount_usd=float(amt_row),
-                        mcc=str(mcc_row),
-                        country=str(country_row),
-                        risk_score=int(score_row),
-                        rules=r_tuple,
-                        severity=_severity_for_score(int(score_row)),
+            # Hidratación POR PARTICIÓN con el watermark propio de cada partición (una partición adelantada no expulsa a una lenta)
+            for part_id_h, part_max_dt in sorted(partition_max_ts.items()):
+                part_cutoff_iso = (part_max_dt - timedelta(seconds=lookback_s)).strftime("%Y-%m-%dT%H:%M:%S")
+                for tx_id_row, acc_id_row, country_row, mcc_row, amt_row, score_row, rules_row, ev_ts_row in conn.execute(
+                    """
+                    SELECT tx_id, account_id, country, merchant_category, amount_usd, risk_score, triggered_rules, event_ts
+                    FROM transactions_ledger
+                    WHERE partition_id = ? AND event_ts >= ?
+                    ORDER BY event_ts ASC, tx_id ASC
+                    """,
+                    (part_id_h, part_cutoff_iso),
+                ).fetchall():
+                    ev_dt = datetime.fromisoformat(str(ev_ts_row).replace("Z", "+00:00"))
+                    ev_dt = ev_dt.replace(tzinfo=timezone.utc) if ev_dt.tzinfo is None else ev_dt.astimezone(timezone.utc)
+                    ev_epoch = ev_dt.timestamp()
+                    st = account_states[acc_id_row]
+                    r_tuple = tuple(x for x in str(rules_row or "").split(",") if x)
+                    st.timeline.append(
+                        TimelineEvent(
+                            event_epoch=ev_epoch,
+                            tx_id=str(tx_id_row),
+                            amount_usd=float(amt_row),
+                            mcc=str(mcc_row),
+                            country=str(country_row),
+                            risk_score=int(score_row),
+                            rules=r_tuple,
+                            severity=_severity_for_score(int(score_row)),
+                        )
                     )
-                )
-                window_counts[acc_id_row] += 1
-                window_sums[acc_id_row] += float(amt_row)
-                if ev_epoch >= st.last_ts_epoch:
-                    st.last_country = str(country_row)
-                    st.last_ts_epoch = ev_epoch
+                    window_counts[acc_id_row] += 1
+                    window_sums[acc_id_row] += float(amt_row)
+                    if ev_epoch >= st.last_ts_epoch:
+                        st.last_country = str(country_row)
+                        st.last_ts_epoch = ev_epoch
             for acc_id_row, st in account_states.items():
+                st.timeline.sort(key=lambda e: (e.event_epoch, e.tx_id))
                 st.pruned_tx_count = max(0, st.tx_count - window_counts[acc_id_row])
                 st.pruned_amount_sum_usd = max(0.0, st.amount_sum_usd - window_sums[acc_id_row])
 
