@@ -7,12 +7,13 @@ import csv
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,25 @@ CREATE TABLE IF NOT EXISTS stream_benchmarks (
     recall_pct REAL NOT NULL,
     f1_pct REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS alert_outbox (
+    idempotency_key TEXT PRIMARY KEY,
+    tx_id TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    partition_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    created_utc TEXT NOT NULL,
+    published_utc TEXT
+);
+
+CREATE TABLE IF NOT EXISTS engine_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    updated_utc TEXT NOT NULL,
+    max_event_ts TEXT NOT NULL,
+    delta_version INTEGER NOT NULL,
+    total_ledger_rows INTEGER NOT NULL
+);
 """
 
 TRANSACTIONS_ARROW_SCHEMA = pa.schema(
@@ -120,8 +140,24 @@ TRANSACTIONS_ARROW_SCHEMA = pa.schema(
 
 
 @dataclass
+class TimelineEvent:
+    event_epoch: float
+    tx_id: str
+    amount_usd: float
+    mcc: str
+    country: str
+    risk_score: int = 0
+    rules: tuple[str, ...] = ()
+    severity: str = "LOW"
+
+
+@dataclass
 class AccountKeyedState:
+    timeline: list[TimelineEvent] = field(default_factory=list)
+    pruned_tx_count: int = 0
+    pruned_amount_sum_usd: float = 0.0
     recent_timestamps: list[float] = field(default_factory=list)
+    country_history: list[tuple[float, str, str]] = field(default_factory=list)
     last_country: str = ""
     last_ts_epoch: float = 0.0
     tx_count: int = 0
@@ -137,6 +173,7 @@ class RuleQualityMetrics:
     precision_pct: float
     recall_pct: float
     f1_pct: float
+    unlabeled_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -164,6 +201,9 @@ class FintechProcessingReport:
     rule_quality: RuleQualityMetrics
     partition_distribution: list[int] = field(default_factory=list)
     rust_acceleration: dict[str, bool] = field(default_factory=rust_acceleration_status)
+    engine_runtime: str = "python_local_simulator"
+    outbox_published: int = 0
+    idle_polls_observed: int = 0
 
 
 @dataclass(frozen=True)
@@ -182,6 +222,63 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return round(sorted_vals[idx], 3)
 
 
+def _severity_for_score(score: int) -> str:
+    if score >= 75:
+        return "CRITICAL"
+    if score >= 50:
+        return "HIGH"
+    if score >= 35:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _score_timeline_position(
+    timeline: list[TimelineEvent],
+    idx: int,
+    prefix_cnt: int,
+    prefix_sum: float,
+    config: FintechConfig,
+) -> tuple[int, list[str], str]:
+    """Evalúa las 4 reglas antifraude en la posición `idx` usando estrictamente el prefijo cronológico event-time."""
+    ev = timeline[idx]
+    score = 0
+    rules: list[str] = []
+
+    # 1. HIGH_AMOUNT_ANOMALY: umbral absoluto o >= 5x media histórica event-time previa (>=3 txs previas)
+    baseline_avg = (prefix_sum / prefix_cnt) if prefix_cnt >= 3 else 0.0
+    if ev.amount_usd >= config.high_amount_usd_threshold or (
+        baseline_avg > 0.0 and ev.amount_usd >= baseline_avg * 5.0 and ev.amount_usd >= 1000.0
+    ):
+        score += 45
+        rules.append("HIGH_AMOUNT_ANOMALY")
+
+    # 2. CARD_VELOCITY_BURST: >= N transacciones en [t - W, t] en orden cronológico event-time
+    win_start = ev.event_epoch - config.velocity_window_seconds
+    win_cnt = 1
+    j = idx - 1
+    while j >= 0 and timeline[j].event_epoch >= win_start:
+        win_cnt += 1
+        j -= 1
+    if win_cnt >= config.velocity_max_tx:
+        score += 40
+        rules.append("CARD_VELOCITY_BURST")
+
+    # 3. IMPOSSIBLE_TRAVEL: comparado contra el predecesor cronológico inmediato
+    if idx > 0:
+        prev = timeline[idx - 1]
+        if prev.country != ev.country and (ev.event_epoch - prev.event_epoch) <= config.impossible_travel_seconds:
+            score += 55
+            rules.append("IMPOSSIBLE_TRAVEL")
+
+    # 4. HIGH_RISK_MCC_SPIKE: categoría de alto riesgo >= $1,500 USD
+    if ev.mcc in HIGH_RISK_MCCS and ev.amount_usd >= 1500.0:
+        score += 35
+        rules.append("HIGH_RISK_MCC_SPIKE")
+
+    capped = min(100, score)
+    return capped, rules, _severity_for_score(capped)
+
+
 def _evaluate_fraud_rules(
     state: AccountKeyedState,
     amount_usd: float,
@@ -189,59 +286,76 @@ def _evaluate_fraud_rules(
     country: str,
     event_epoch: float,
     config: FintechConfig,
-) -> tuple[int, list[str], str]:
-    """Evalúa las 4 reglas antifraude stateful sobre la cuenta y actualiza su estado acotado."""
-    score = 0
-    rules: list[str] = []
+    tx_id: str = "",
+) -> tuple[int, list[str], str, list[tuple[str, int, list[str], str]]]:
+    """Evalúa las 4 reglas en línea temporal event-time, recalculando (alta o retiro de reglas) los eventos posteriores ante llegadas tardías."""
+    new_ev = TimelineEvent(
+        event_epoch=event_epoch,
+        tx_id=tx_id,
+        amount_usd=amount_usd,
+        mcc=mcc,
+        country=country,
+    )
+    timeline = state.timeline
 
-    # 1. HIGH_AMOUNT_ANOMALY: umbral absoluto o >= 5x media histórica de la cuenta (>=3 txs previas)
-    baseline_avg = (state.amount_sum_usd / state.tx_count) if state.tx_count >= 3 else 0.0
-    if amount_usd >= config.high_amount_usd_threshold or (baseline_avg > 0 and amount_usd >= baseline_avg * 5.0 and amount_usd >= 1000.0):
-        score += 45
-        rules.append("HIGH_AMOUNT_ANOMALY")
+    # Fast-path O(1) amortizado para eventos en orden (caso común)
+    if not timeline or (event_epoch, tx_id) >= (timeline[-1].event_epoch, timeline[-1].tx_id):
+        insert_pos = len(timeline)
+        timeline.append(new_ev)
+        prefix_cnt = state.tx_count
+        prefix_sum = state.amount_sum_usd
+        score, rules, sev = _score_timeline_position(timeline, insert_pos, prefix_cnt, prefix_sum, config)
+        new_ev.risk_score = score
+        new_ev.rules = tuple(rules)
+        new_ev.severity = sev
+        retroactive_updates: list[tuple[str, int, list[str], str]] = []
+    else:
+        # Inserción ordenada por (event_epoch, tx_id) + recálculo del sufijo afectado (agrega Y retira reglas obsoletas)
+        keys = [(e.event_epoch, e.tx_id) for e in timeline]
+        insert_pos = bisect.bisect_left(keys, (event_epoch, tx_id))
+        timeline.insert(insert_pos, new_ev)
 
-    # 2. CARD_VELOCITY_BURST: >= N transacciones únicas en ventana deslizante de event-time (soporta eventos tardíos)
-    bisect.insort(state.recent_timestamps, event_epoch)
-    max_epoch = state.recent_timestamps[-1]
-    prune_cutoff = max_epoch - config.velocity_window_seconds - config.allowed_lateness_seconds
-    prune_idx = bisect.bisect_left(state.recent_timestamps, prune_cutoff)
-    if prune_idx > 0:
-        del state.recent_timestamps[:prune_idx]
-    win_start_idx = bisect.bisect_left(state.recent_timestamps, event_epoch - config.velocity_window_seconds)
-    win_end_idx = bisect.bisect_right(state.recent_timestamps, event_epoch)
-    if (win_end_idx - win_start_idx) >= config.velocity_max_tx:
-        score += 40
-        rules.append("CARD_VELOCITY_BURST")
+        prefix_cnt = state.pruned_tx_count + insert_pos
+        prefix_sum = state.pruned_amount_sum_usd + sum(timeline[k].amount_usd for k in range(insert_pos))
+        retroactive_updates = []
 
-    # 3. IMPOSSIBLE_TRAVEL: 2 países distintos en menos de IMPOSSIBLE_TRAVEL_SECONDS
-    if state.last_country and state.last_country != country:
-        delta_s = abs(event_epoch - state.last_ts_epoch)
-        if delta_s <= config.impossible_travel_seconds:
-            score += 55
-            rules.append("IMPOSSIBLE_TRAVEL")
+        for idx in range(insert_pos, len(timeline)):
+            cur = timeline[idx]
+            old_sig = (cur.risk_score, cur.rules)
+            sc, rls, sv = _score_timeline_position(timeline, idx, prefix_cnt, prefix_sum, config)
+            cur.risk_score = sc
+            cur.rules = tuple(rls)
+            cur.severity = sv
+            if idx > insert_pos and (sc, cur.rules) != old_sig and cur.tx_id:
+                retroactive_updates.append((cur.tx_id, sc, rls, sv))
+            prefix_cnt += 1
+            prefix_sum += cur.amount_usd
 
-    # 4. HIGH_RISK_MCC_SPIKE: categoría de alto riesgo >= $1,500 USD
-    if mcc in HIGH_RISK_MCCS and amount_usd >= 1500.0:
-        score += 35
-        rules.append("HIGH_RISK_MCC_SPIKE")
+        score = new_ev.risk_score
+        rules = list(new_ev.rules)
+        sev = new_ev.severity
 
-    # Actualizar estado de la cuenta (siempre acotado en memoria)
-    if event_epoch >= state.last_ts_epoch:
-        state.last_country = country
-        state.last_ts_epoch = event_epoch
+    # Actualizar contadores y estado resumido de la cuenta
     state.tx_count += 1
     state.amount_sum_usd += amount_usd
+    if timeline:
+        state.last_country = timeline[-1].country
+        state.last_ts_epoch = timeline[-1].event_epoch
 
-    capped_score = min(100, score)
-    if capped_score >= 75:
-        severity = "CRITICAL"
-    elif capped_score >= 50:
-        severity = "HIGH"
-    elif capped_score >= 35:
-        severity = "MEDIUM"
-    else:
-        severity = "LOW"
-    return capped_score, rules, severity
+    # Poda acotada preservando siempre ventana activa + predecesor inmediato + historial reciente
+    horizon = max(config.velocity_window_seconds, config.impossible_travel_seconds) + config.allowed_lateness_seconds
+    cutoff = timeline[-1].event_epoch - horizon
+    if len(timeline) > 32:
+        prune_n = 0
+        while prune_n < len(timeline) - 2 and timeline[prune_n].event_epoch < cutoff:
+            prune_n += 1
+        if prune_n > 0:
+            for evicted in timeline[:prune_n]:
+                state.pruned_tx_count += 1
+                state.pruned_amount_sum_usd += evicted.amount_usd
+            del timeline[:prune_n]
+
+    return score, rules, sev, retroactive_updates
 
 
 def _open_sqlite(db_path: Path) -> sqlite3.Connection:
@@ -364,6 +478,16 @@ def _sync_serving_to_redshift(
         )
 
     schema = config.redshift_schema
+    try:
+        from psycopg import sql as pg_sql  # type: ignore[import-not-found]
+    except ImportError:
+        pg_sql = None
+
+    def _rs_stmt(template: str) -> Any:
+        if pg_sql is not None:
+            return pg_sql.SQL(template).format(schema=pg_sql.Identifier(schema))
+        return template.replace("{schema}", schema)
+
     with closing(
         psycopg.connect(
             host=config.redshift_host,
@@ -381,7 +505,7 @@ def _sync_serving_to_redshift(
 
             if ledger_rows:
                 cur.execute(
-                    f"CREATE TEMP TABLE tmp_tx_stage (LIKE {schema}.fintech_transactions_hist)"
+                    _rs_stmt("CREATE TEMP TABLE tmp_tx_stage (LIKE {schema}.fintech_transactions_hist)")
                 )
                 for batch in _chunked(ledger_rows, REDSHIFT_BATCH_SIZE):
                     cur.executemany(
@@ -418,23 +542,25 @@ def _sync_serving_to_redshift(
                         ],
                     )
                 cur.execute(
-                    f"""
-                    DELETE FROM {schema}.fintech_transactions_hist
-                    USING tmp_tx_stage
-                    WHERE {schema}.fintech_transactions_hist.tx_id = tmp_tx_stage.tx_id
-                    """
+                    _rs_stmt(
+                        """
+                        DELETE FROM {schema}.fintech_transactions_hist
+                        USING tmp_tx_stage
+                        WHERE {schema}.fintech_transactions_hist.tx_id = tmp_tx_stage.tx_id
+                        """
+                    )
                 )
                 cur.execute(
-                    f"INSERT INTO {schema}.fintech_transactions_hist SELECT * FROM tmp_tx_stage"
+                    _rs_stmt("INSERT INTO {schema}.fintech_transactions_hist SELECT * FROM tmp_tx_stage")
                 )
                 cur.execute("DROP TABLE tmp_tx_stage")
 
             if replace_alerts:
-                cur.execute(f"DELETE FROM {schema}.fintech_fraud_alerts")
+                cur.execute(_rs_stmt("DELETE FROM {schema}.fintech_fraud_alerts"))
 
             if alert_rows:
                 cur.execute(
-                    f"CREATE TEMP TABLE tmp_alerts_stage (LIKE {schema}.fintech_fraud_alerts)"
+                    _rs_stmt("CREATE TEMP TABLE tmp_alerts_stage (LIKE {schema}.fintech_fraud_alerts)")
                 )
                 for batch in _chunked(alert_rows, REDSHIFT_BATCH_SIZE):
                     cur.executemany(
@@ -462,36 +588,28 @@ def _sync_serving_to_redshift(
                     )
                 if not replace_alerts:
                     cur.execute(
-                        f"""
-                        DELETE FROM {schema}.fintech_fraud_alerts
-                        USING tmp_alerts_stage
-                        WHERE {schema}.fintech_fraud_alerts.tx_id = tmp_alerts_stage.tx_id
-                        """
+                        _rs_stmt(
+                            """
+                            DELETE FROM {schema}.fintech_fraud_alerts
+                            USING tmp_alerts_stage
+                            WHERE {schema}.fintech_fraud_alerts.tx_id = tmp_alerts_stage.tx_id
+                            """
+                        )
                     )
                 cur.execute(
-                    f"INSERT INTO {schema}.fintech_fraud_alerts SELECT * FROM tmp_alerts_stage"
+                    _rs_stmt("INSERT INTO {schema}.fintech_fraud_alerts SELECT * FROM tmp_alerts_stage")
                 )
                 cur.execute("DROP TABLE tmp_alerts_stage")
         conn.commit()
 
 
-def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]]) -> int:
-    """Persiste el ledger histórico inmutable en formato Delta Lake (Parquet Snappy + _delta_log NDJSON)."""
+def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]], *, incremental: bool = True) -> int:
+    """Persiste lotes incrementales (append) o snapshot completo en Delta Lake (Parquet Snappy + _delta_log)."""
     table_dir = safe_subpath(ledger_dir, "transactions_hist")
     data_dir = table_dir / "data"
     delta_dir = table_dir / "_delta_log"
     data_dir.mkdir(parents=True, exist_ok=True)
     delta_dir.mkdir(parents=True, exist_ok=True)
-
-    sorted_rows = sorted(rows, key=lambda r: (r["event_ts"], r["tx_id"]))
-    arrow_tbl = pa.Table.from_pylist(sorted_rows, schema=TRANSACTIONS_ARROW_SCHEMA)
-    try:
-        import orjson as _orjson_mod  # type: ignore[import-not-found]
-
-        canonical_bytes = _orjson_mod.dumps(sorted_rows, option=_orjson_mod.OPT_SORT_KEYS)
-    except (ImportError, OSError):
-        canonical_bytes = json.dumps(sorted_rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    content_hash = hashlib.sha256(canonical_bytes).hexdigest()
 
     state_file = table_dir / "_delta_state.json"
     if state_file.exists():
@@ -503,7 +621,21 @@ def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]]) -> int:
             ) from exc
     else:
         prev = None
-    if prev and prev.get("content_sha256") == content_hash:
+
+    if incremental and not rows and prev is not None:
+        return int(prev["version"])
+
+    sorted_rows = sorted(rows, key=lambda r: (r["event_ts"], r["tx_id"]))
+    arrow_tbl = pa.Table.from_pylist(sorted_rows, schema=TRANSACTIONS_ARROW_SCHEMA)
+    try:
+        import orjson as _orjson_mod  # type: ignore[import-not-found]
+
+        canonical_bytes = _orjson_mod.dumps(sorted_rows, option=_orjson_mod.OPT_SORT_KEYS)
+    except (ImportError, OSError):
+        canonical_bytes = json.dumps(sorted_rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    content_hash = hashlib.sha256(canonical_bytes).hexdigest()
+
+    if prev and prev.get("content_sha256") == content_hash and not incremental:
         return int(prev["version"])
 
     version = 0 if prev is None else int(prev["version"]) + 1
@@ -516,7 +648,7 @@ def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]]) -> int:
         {
             "commitInfo": {
                 "timestamp": now_ms,
-                "operation": "WRITE" if version == 0 else "MERGE",
+                "operation": "WRITE" if version == 0 else ("APPEND" if incremental else "MERGE"),
                 "operationMetrics": {"numOutputRows": str(arrow_tbl.num_rows)},
             }
         }
@@ -535,8 +667,13 @@ def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]]) -> int:
                 }
             }
         )
-    if prev and prev.get("parquet_file"):
-        actions.append({"remove": {"path": prev["parquet_file"], "deletionTimestamp": now_ms, "dataChange": True}})
+    prev_active: list[str] = list(prev.get("active_files", [prev["parquet_file"]] if prev and prev.get("parquet_file") else [])) if prev else []
+    if not incremental and prev_active:
+        for old_f in prev_active:
+            actions.append({"remove": {"path": old_f, "deletionTimestamp": now_ms, "dataChange": True}})
+        active_files = [rel_pq]
+    else:
+        active_files = [*prev_active, rel_pq]
     actions.append(
         {
             "add": {
@@ -558,6 +695,7 @@ def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]]) -> int:
             {
                 "version": version,
                 "parquet_file": rel_pq,
+                "active_files": active_files,
                 "content_sha256": content_hash,
                 "version_history": history[-50:],
             },
@@ -566,6 +704,35 @@ def _write_delta_ledger(ledger_dir: Path, rows: list[dict[str, Any]]) -> int:
         encoding="utf-8",
     )
     return version
+
+
+def flush_alert_outbox(db_path: Path, broker: EventBroker) -> int:
+    """Publica alertas PENDING desde el outbox transaccional SOLO después de confirmar SQLite y offsets."""
+    published_cnt = 0
+    with closing(_open_sqlite(db_path)) as conn:
+        conn.executescript(SERVING_SCHEMA)
+        pending = conn.execute(
+            """
+            SELECT idempotency_key, topic, partition_key, payload_json
+            FROM alert_outbox
+            WHERE status = 'PENDING'
+            ORDER BY created_utc ASC, idempotency_key ASC
+            """
+        ).fetchall()
+        if not pending:
+            return 0
+        for idemp_key, topic, part_key, payload_json in pending:
+            broker.publish(str(topic), str(part_key), str(payload_json).encode("utf-8"))
+        broker.flush()
+        now_utc = datetime.now(timezone.utc).isoformat()
+        for idemp_key, _, _, _ in pending:
+            conn.execute(
+                "UPDATE alert_outbox SET status = 'PUBLISHED', published_utc = ? WHERE idempotency_key = ?",
+                (now_utc, idemp_key),
+            )
+            published_cnt += 1
+        conn.commit()
+    return published_cnt
 
 
 def _export_dlq_csv(rows: list[dict[str, str]], quarantine_dir: Path) -> Path | None:
@@ -592,7 +759,7 @@ def _export_dlq_csv(rows: list[dict[str, str]], quarantine_dir: Path) -> Path | 
     return out_path
 
 
-def _compute_rule_metrics(tp: int, fp: int, fn: int, tn: int) -> RuleQualityMetrics:
+def _compute_rule_metrics(tp: int, fp: int, fn: int, tn: int, unlabeled: int = 0) -> RuleQualityMetrics:
     prec = (tp / (tp + fp)) if (tp + fp) > 0 else 1.0
     rec = (tp / (tp + fn)) if (tp + fn) > 0 else 1.0
     f1 = (2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
@@ -604,6 +771,7 @@ def _compute_rule_metrics(tp: int, fp: int, fn: int, tn: int) -> RuleQualityMetr
         precision_pct=round(prec * 100.0, 2),
         recall_pct=round(rec * 100.0, 2),
         f1_pct=round(f1 * 100.0, 2),
+        unlabeled_count=unlabeled,
     )
 
 
@@ -611,8 +779,13 @@ def process_fintech_stream(
     broker: EventBroker,
     config: FintechConfig,
     batch_size: int = 250,
+    *,
+    continuous: bool = False,
+    max_idle_polls: int = 1,
+    idle_sleep_seconds: float = 0.02,
+    stop_event: threading.Event | None = None,
 ) -> FintechProcessingReport:
-    """Procesa transacciones en tiempo real con estado por cuenta, Delta Lake y warehouse serving."""
+    """Procesa transacciones en tiempo real (event-time, outbox transaccional, estado incremental y modo continuo)."""
     if config.warehouse_mode == "bigquery":
         try:
             import google.cloud.bigquery  # noqa: F401
@@ -642,6 +815,7 @@ def process_fintech_stream(
     latencies_ms: list[float] = []
     dlq_export: list[dict[str, str]] = []
     new_ledger_rows: list[dict[str, Any]] = []
+    new_delta_rows: list[dict[str, Any]] = []
     new_alert_rows: list[dict[str, Any]] = []
     partition_max_ts: dict[int, datetime] = {}
     account_states: dict[str, AccountKeyedState] = defaultdict(AccountKeyedState)
@@ -654,43 +828,95 @@ def process_fintech_stream(
     late_accepted = 0
     late_dropped = 0
     alerts_generated = 0
+    idle_polls_observed = 0
     tp = fp = fn = tn = 0
+    unlabeled_count = 0
 
     with closing(_open_sqlite(config.warehouse_db_path)) as conn:
         conn.executescript(SERVING_SCHEMA)
-        existing_tx_ids: set[str] = set()
-        # Hidrata estado stateful por cuenta y watermarks por partición desde el ledger previo (fraude multi-lote)
-        for tx_id_row, acc_id_row, country_row, amt_usd_row, ev_ts_row, part_row in conn.execute(
-            """
-            SELECT tx_id, account_id, country, amount_usd, event_ts, partition_id
-            FROM transactions_ledger
-            ORDER BY event_ts ASC, tx_id ASC
-            """
+        # Hidratación incremental acotada: agregados por cuenta + watermarks + SOLO ventana activa en memoria
+        for acc_id_row, cnt_row, sum_row in conn.execute(
+            "SELECT account_id, COUNT(*), COALESCE(SUM(amount_usd), 0.0) FROM transactions_ledger GROUP BY account_id"
         ).fetchall():
-            existing_tx_ids.add(tx_id_row)
-            ev_dt = datetime.fromisoformat(str(ev_ts_row).replace("Z", "+00:00"))
-            ev_dt = ev_dt.replace(tzinfo=timezone.utc) if ev_dt.tzinfo is None else ev_dt.astimezone(timezone.utc)
-            prev_wm = partition_max_ts.get(int(part_row))
-            if prev_wm is None or ev_dt > prev_wm:
-                partition_max_ts[int(part_row)] = ev_dt
-
-            ev_epoch = ev_dt.timestamp()
             st = account_states[acc_id_row]
-            bisect.insort(st.recent_timestamps, ev_epoch)
-            prune_cutoff = st.recent_timestamps[-1] - config.velocity_window_seconds - config.allowed_lateness_seconds
-            prune_idx = bisect.bisect_left(st.recent_timestamps, prune_cutoff)
-            if prune_idx > 0:
-                del st.recent_timestamps[:prune_idx]
-            if ev_epoch >= st.last_ts_epoch:
-                st.last_country = str(country_row)
-                st.last_ts_epoch = ev_epoch
-            st.tx_count += 1
-            st.amount_sum_usd += float(amt_usd_row)
+            st.tx_count = int(cnt_row)
+            st.amount_sum_usd = float(sum_row)
 
+        global_max_dt: datetime | None = None
+        for part_row, max_ts_row in conn.execute(
+            "SELECT partition_id, MAX(event_ts) FROM transactions_ledger GROUP BY partition_id"
+        ).fetchall():
+            if max_ts_row is None:
+                continue
+            ev_dt = datetime.fromisoformat(str(max_ts_row).replace("Z", "+00:00"))
+            ev_dt = ev_dt.replace(tzinfo=timezone.utc) if ev_dt.tzinfo is None else ev_dt.astimezone(timezone.utc)
+            partition_max_ts[int(part_row)] = ev_dt
+            if global_max_dt is None or ev_dt > global_max_dt:
+                global_max_dt = ev_dt
+
+        if global_max_dt is not None:
+            lookback_s = max(config.velocity_window_seconds, config.impossible_travel_seconds) + config.allowed_lateness_seconds + 60
+            cutoff_iso = (global_max_dt - timedelta(seconds=lookback_s)).strftime("%Y-%m-%dT%H:%M:%S")
+            window_counts: dict[str, int] = defaultdict(int)
+            window_sums: dict[str, float] = defaultdict(float)
+            for tx_id_row, acc_id_row, country_row, mcc_row, amt_row, score_row, rules_row, ev_ts_row in conn.execute(
+                """
+                SELECT tx_id, account_id, country, merchant_category, amount_usd, risk_score, triggered_rules, event_ts
+                FROM transactions_ledger
+                WHERE event_ts >= ?
+                ORDER BY event_ts ASC, tx_id ASC
+                """,
+                (cutoff_iso,),
+            ).fetchall():
+                ev_dt = datetime.fromisoformat(str(ev_ts_row).replace("Z", "+00:00"))
+                ev_dt = ev_dt.replace(tzinfo=timezone.utc) if ev_dt.tzinfo is None else ev_dt.astimezone(timezone.utc)
+                ev_epoch = ev_dt.timestamp()
+                st = account_states[acc_id_row]
+                r_tuple = tuple(x for x in str(rules_row or "").split(",") if x)
+                st.timeline.append(
+                    TimelineEvent(
+                        event_epoch=ev_epoch,
+                        tx_id=str(tx_id_row),
+                        amount_usd=float(amt_row),
+                        mcc=str(mcc_row),
+                        country=str(country_row),
+                        risk_score=int(score_row),
+                        rules=r_tuple,
+                        severity=_severity_for_score(int(score_row)),
+                    )
+                )
+                window_counts[acc_id_row] += 1
+                window_sums[acc_id_row] += float(amt_row)
+                if ev_epoch >= st.last_ts_epoch:
+                    st.last_country = str(country_row)
+                    st.last_ts_epoch = ev_epoch
+            for acc_id_row, st in account_states.items():
+                st.pruned_tx_count = max(0, st.tx_count - window_counts[acc_id_row])
+                st.pruned_amount_sum_usd = max(0.0, st.amount_sum_usd - window_sums[acc_id_row])
+
+        seen_in_run: set[str] = set()
+        consecutive_idle = 0
         while True:
+            if stop_event is not None and stop_event.is_set():
+                break
             batch = broker.poll(config.tx_topic, max_messages=batch_size)
             if not batch:
-                break
+                consecutive_idle += 1
+                idle_polls_observed += 1
+                if not continuous and consecutive_idle >= max(1, max_idle_polls):
+                    break
+                if continuous:
+                    if stop_event is not None:
+                        if stop_event.wait(idle_sleep_seconds):
+                            break
+                    elif max_idle_polls > 0 and consecutive_idle >= max_idle_polls:
+                        break
+                    else:
+                        time.sleep(idle_sleep_seconds)
+                else:
+                    time.sleep(idle_sleep_seconds)
+                continue
+            consecutive_idle = 0
 
             for rec in batch:
                 consumed += 1
@@ -723,8 +949,10 @@ def process_fintech_stream(
                     latencies_ms.append((time.perf_counter_ns() - proc_ns) / 1_000_000.0)
                     continue
 
-                # 2. Idempotencia estricta ANTES de watermarks y mutación de estado (reintentos at-least-once no van a DLQ)
-                if tx.tx_id in existing_tx_ids:
+                # 2. Idempotencia estricta indexada por PK en SQLite + caché de corrida (sin cargar todo el histórico)
+                if tx.tx_id in seen_in_run or conn.execute(
+                    "SELECT 1 FROM transactions_ledger WHERE tx_id = ? LIMIT 1", (tx.tx_id,)
+                ).fetchone() is not None:
                     duplicates_skipped += 1
                     latencies_ms.append((time.perf_counter_ns() - proc_ns) / 1_000_000.0)
                     continue
@@ -761,35 +989,39 @@ def process_fintech_stream(
                     if lag_s > 0.0:
                         is_late = 1
 
-                existing_tx_ids.add(tx.tx_id)
+                seen_in_run.add(tx.tx_id)
                 unique_processed += 1
                 if is_late:
                     late_accepted += 1
 
-                # 4. Evaluación stateful de reglas antifraude
+                # 4. Evaluación stateful en línea temporal event-time (alta y retiro retroactivo de reglas en sufijo afectado)
                 state = account_states[tx.account_id]
-                risk_score, rules, severity = _evaluate_fraud_rules(
+                risk_score, rules, severity, retroactive_updates = _evaluate_fraud_rules(
                     state=state,
                     amount_usd=tx.amount_usd,
                     mcc=tx.merchant_category,
                     country=tx.country,
                     event_epoch=tx.event_ts.timestamp(),
                     config=config,
+                    tx_id=tx.tx_id,
                 )
                 is_flagged = 1 if risk_score >= 35 else 0
                 rules_str = ",".join(rules)
                 token_sha = hash_token_sha256(tx.card_token)
 
-                # Precisión / Recall frente a etiqueta sintética
-                is_actual_fraud = tx.synthetic_label == "fraud"
-                if is_flagged and is_actual_fraud:
-                    tp += 1
-                elif is_flagged and not is_actual_fraud:
-                    fp += 1
-                elif not is_flagged and is_actual_fraud:
-                    fn += 1
+                # Precisión / Recall calculados SOLO sobre eventos explícitamente etiquetados ('normal' o 'fraud')
+                if tx.synthetic_label in {"normal", "fraud"}:
+                    is_actual_fraud = tx.synthetic_label == "fraud"
+                    if is_flagged and is_actual_fraud:
+                        tp += 1
+                    elif is_flagged and not is_actual_fraud:
+                        fp += 1
+                    elif not is_flagged and is_actual_fraud:
+                        fn += 1
+                    else:
+                        tn += 1
                 else:
-                    tn += 1
+                    unlabeled_count += 1
 
                 conn.execute(
                     """
@@ -846,21 +1078,53 @@ def process_fintech_stream(
                     }
                 )
 
+                new_delta_rows.append(
+                    {
+                        "tx_id": tx.tx_id,
+                        "account_id": tx.account_id,
+                        "card_token_sha256": token_sha,
+                        "merchant_id": tx.merchant_id,
+                        "merchant_category": tx.merchant_category,
+                        "country": tx.country,
+                        "currency": tx.currency,
+                        "amount_orig": tx.amount_orig,
+                        "amount_usd": tx.amount_usd,
+                        "channel": tx.channel,
+                        "event_ts": tx.event_ts_iso,
+                        "is_late": is_late,
+                        "risk_score": risk_score,
+                        "is_flagged_fraud": is_flagged,
+                        "triggered_rules": rules_str,
+                        "synthetic_label": tx.synthetic_label,
+                    }
+                )
+
                 if is_flagged:
                     alerts_generated += 1
                     for rname in rules:
                         alerts_by_rule[rname] += 1
-                    alert_payload = dumps_json_bytes(
+                    idemp_key = f"alert:{tx.tx_id}:{rules_str}"
+                    alert_payload_str = json.dumps(
                         {
+                            "idempotency_key": idemp_key,
                             "tx_id": tx.tx_id,
                             "account_id": tx.account_id,
                             "risk_score": risk_score,
                             "severity": severity,
                             "rules": rules,
                             "amount_usd": tx.amount_usd,
-                        }
+                        },
+                        sort_keys=True,
                     )
-                    broker.publish(config.alerts_topic, tx.account_id, alert_payload)
+                    conn.execute(
+                        """
+                        INSERT INTO alert_outbox (
+                            idempotency_key, tx_id, topic, partition_key, payload_json, status, created_utc
+                        ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
+                        ON CONFLICT(idempotency_key) DO NOTHING
+                        """,
+                        (idemp_key, tx.tx_id, config.alerts_topic, tx.account_id, alert_payload_str, now_utc),
+                    )
                     conn.execute(
                         """
                         INSERT INTO fraud_alerts (
@@ -906,38 +1170,135 @@ def process_fintech_stream(
                         }
                     )
 
+                # Corrección retroactiva completa (agrega reglas nuevas Y retira reglas obsoletas) sobre el sufijo afectado
+                for retro_tx_id, new_r_score, new_r_rules, new_r_sev in retroactive_updates:
+                    rrow = conn.execute(
+                        """
+                        SELECT account_id, country, merchant_category, amount_usd,
+                               is_flagged_fraud, triggered_rules, event_ts
+                        FROM transactions_ledger
+                        WHERE tx_id = ?
+                        """,
+                        (retro_tx_id,),
+                    ).fetchone()
+                    if rrow is None:
+                        continue
+                    r_acc, r_cty, r_mcc, r_amt, old_flagged, old_rules_str, r_ev_ts = rrow
+                    old_rules_set = {x for x in str(old_rules_str or "").split(",") if x}
+                    new_rules_set = set(new_r_rules)
+                    new_r_flagged = 1 if new_r_score >= 35 else 0
+                    new_r_rules_str = ",".join(new_r_rules)
+
+                    conn.execute(
+                        """
+                        UPDATE transactions_ledger
+                        SET risk_score = ?, is_flagged_fraud = ?, triggered_rules = ?
+                        WHERE tx_id = ?
+                        """,
+                        (new_r_score, new_r_flagged, new_r_rules_str, retro_tx_id),
+                    )
+                    # Actualizar también filas en memoria del lote actual para consistencia inmediata en Delta/Warehouse
+                    for drow in new_delta_rows:
+                        if drow["tx_id"] == retro_tx_id:
+                            drow["risk_score"] = new_r_score
+                            drow["is_flagged_fraud"] = new_r_flagged
+                            drow["triggered_rules"] = new_r_rules_str
+                    for lrow in new_ledger_rows:
+                        if lrow["tx_id"] == retro_tx_id:
+                            lrow["risk_score"] = new_r_score
+                            lrow["is_flagged_fraud"] = new_r_flagged
+                            lrow["triggered_rules"] = new_r_rules_str
+
+                    for added_r in new_rules_set - old_rules_set:
+                        alerts_by_rule[added_r] += 1
+                    for removed_r in old_rules_set - new_rules_set:
+                        alerts_by_rule[removed_r] = max(0, alerts_by_rule[removed_r] - 1)
+                        if alerts_by_rule[removed_r] == 0:
+                            alerts_by_rule.pop(removed_r, None)
+
+                    if new_r_flagged:
+                        if not int(old_flagged):
+                            alerts_generated += 1
+                        conn.execute(
+                            """
+                            INSERT INTO fraud_alerts (
+                                tx_id, account_id, country, merchant_category, amount_usd,
+                                risk_score, severity, triggered_rules, event_ts, detected_utc
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(tx_id) DO UPDATE SET
+                                risk_score = excluded.risk_score,
+                                severity = excluded.severity,
+                                triggered_rules = excluded.triggered_rules,
+                                detected_utc = excluded.detected_utc
+                            """,
+                            (
+                                retro_tx_id,
+                                r_acc,
+                                r_cty,
+                                r_mcc,
+                                float(r_amt),
+                                new_r_score,
+                                new_r_sev,
+                                new_r_rules_str,
+                                r_ev_ts,
+                                now_utc,
+                            ),
+                        )
+                        conn.execute(
+                            "DELETE FROM alert_outbox WHERE tx_id = ? AND status = 'PENDING'",
+                            (retro_tx_id,),
+                        )
+                        retro_idemp = f"alert:{retro_tx_id}:{new_r_rules_str}"
+                        retro_payload = json.dumps(
+                            {
+                                "idempotency_key": retro_idemp,
+                                "tx_id": retro_tx_id,
+                                "account_id": r_acc,
+                                "risk_score": new_r_score,
+                                "severity": new_r_sev,
+                                "rules": new_r_rules,
+                                "amount_usd": float(r_amt),
+                            },
+                            sort_keys=True,
+                        )
+                        conn.execute(
+                            """
+                            INSERT INTO alert_outbox (
+                                idempotency_key, tx_id, topic, partition_key, payload_json, status, created_utc
+                            ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
+                            ON CONFLICT(idempotency_key) DO NOTHING
+                            """,
+                            (retro_idemp, retro_tx_id, config.alerts_topic, r_acc, retro_payload, now_utc),
+                        )
+                        new_alert_rows = [a for a in new_alert_rows if a["tx_id"] != retro_tx_id]
+                        new_alert_rows.append(
+                            {
+                                "tx_id": retro_tx_id,
+                                "account_id": r_acc,
+                                "country": r_cty,
+                                "merchant_category": r_mcc,
+                                "amount_usd": float(r_amt),
+                                "risk_score": new_r_score,
+                                "severity": new_r_sev,
+                                "triggered_rules": new_r_rules_str,
+                                "event_ts": r_ev_ts,
+                                "detected_utc": now_utc,
+                            }
+                        )
+                    else:
+                        if int(old_flagged):
+                            alerts_generated = max(0, alerts_generated - 1)
+                        conn.execute("DELETE FROM fraud_alerts WHERE tx_id = ?", (retro_tx_id,))
+                        conn.execute(
+                            "DELETE FROM alert_outbox WHERE tx_id = ? AND status = 'PENDING'",
+                            (retro_tx_id,),
+                        )
+                        new_alert_rows = [a for a in new_alert_rows if a["tx_id"] != retro_tx_id]
+
                 latencies_ms.append((time.perf_counter_ns() - proc_ns) / 1_000_000.0)
 
-        # Sincronizar snapshot histórico inmutable hacia Delta Lake
-        ledger_rows = [
-            {
-                "tx_id": r[0],
-                "account_id": r[1],
-                "card_token_sha256": r[2],
-                "merchant_id": r[3],
-                "merchant_category": r[4],
-                "country": r[5],
-                "currency": r[6],
-                "amount_orig": float(r[7]),
-                "amount_usd": float(r[8]),
-                "channel": r[9],
-                "event_ts": r[10],
-                "is_late": int(r[11]),
-                "risk_score": int(r[12]),
-                "is_flagged_fraud": int(r[13]),
-                "triggered_rules": r[14],
-                "synthetic_label": r[15],
-            }
-            for r in conn.execute(
-                """
-                SELECT tx_id, account_id, card_token_sha256, merchant_id, merchant_category,
-                       country, currency, amount_orig, amount_usd, channel, event_ts,
-                       is_late, risk_score, is_flagged_fraud, triggered_rules, synthetic_label
-                FROM transactions_ledger
-                """
-            ).fetchall()
-        ]
-        delta_ver = _write_delta_ledger(config.delta_ledger_dir, ledger_rows)
+        # Escritura Delta Lake incremental (solo las filas nuevas del lote, sin re-leer todo el ledger)
+        delta_ver = _write_delta_ledger(config.delta_ledger_dir, new_delta_rows, incremental=True)
         if config.warehouse_mode == "bigquery":
             _sync_serving_to_bigquery(config, new_ledger_rows, new_alert_rows)
         elif config.warehouse_mode == "redshift":
@@ -952,8 +1313,17 @@ def process_fintech_stream(
             p99_ms=_percentile(sorted_lat, 99),
             max_ms=round(max(sorted_lat), 3) if sorted_lat else 0.0,
         )
-        rq = _compute_rule_metrics(tp, fp, fn, tn)
+        rq = _compute_rule_metrics(tp, fp, fn, tn, unlabeled=unlabeled_count)
 
+        total_ledger_rows = int(conn.execute("SELECT COUNT(*) FROM transactions_ledger").fetchone()[0])
+        max_ev_str = conn.execute("SELECT COALESCE(MAX(event_ts), '') FROM transactions_ledger").fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO engine_checkpoints (checkpoint_id, updated_utc, max_event_ts, delta_version, total_ledger_rows)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (run_id, datetime.now(timezone.utc).isoformat(), str(max_ev_str), delta_ver, total_ledger_rows),
+        )
         conn.execute(
             """
             INSERT INTO stream_benchmarks (
@@ -979,8 +1349,10 @@ def process_fintech_stream(
         )
         conn.commit()
 
-    # Confirmar offsets de Kafka SOLO tras persistir exitosamente en SQLite, Delta Lake y Warehouse cloud (at-least-once)
+    # 1. Confirmar offsets de Kafka tras persistir SQLite + outbox + Delta + Warehouse
     broker.commit()
+    # 2. Publicar alertas desde outbox transaccional idempotente (nunca antes de persistir!)
+    outbox_published = flush_alert_outbox(config.warehouse_db_path, broker)
 
     _export_dlq_csv(dlq_export, config.quarantine_dir)
     part_dist = broker.partition_distribution(config.tx_topic) if isinstance(broker, InMemoryKafkaBroker) else []
@@ -1014,19 +1386,51 @@ def process_fintech_stream(
         latency=lat,
         rule_quality=rq,
         partition_distribution=part_dist,
+        outbox_published=outbox_published,
+        idle_polls_observed=idle_polls_observed,
     )
 
 
-def reprocess_from_delta_ledger(config: FintechConfig) -> ReprocessReport:
-    """Re-procesa idempotentemente el ledger Delta Lake reconstruyendo estado y alertas sin duplicados."""
-    table_dir = safe_subpath(config.delta_ledger_dir, "transactions_hist")
-    state_file = table_dir / "_delta_state.json"
-    if not state_file.exists():
+def _read_active_delta_rows(table_dir: Path) -> tuple[int, list[dict[str, Any]]]:
+    """Reconstruye todas las filas activas leyendo _delta_log/*.json (soporta appends incrementales y merges)."""
+    delta_dir = table_dir / "_delta_log"
+    logs = sorted(delta_dir.glob("*.json")) if delta_dir.exists() else []
+    if not logs:
         raise FileNotFoundError(f"Ledger Delta Lake no encontrado en: {table_dir}")
-    state_doc = json.loads(state_file.read_text(encoding="utf-8"))
-    delta_ver = int(state_doc["version"])
-    rows = pq.read_table(table_dir / state_doc["parquet_file"]).to_pylist()
+    active: dict[str, str] = {}
+    last_ver = 0
+    for lp in logs:
+        last_ver = int(lp.stem)
+        for ln in lp.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            act = json.loads(ln)
+            if "remove" in act:
+                active.pop(act["remove"]["path"], None)
+            if "add" in act:
+                p = act["add"]["path"]
+                active[p] = p
+    by_tx: dict[str, dict[str, Any]] = {}
+    for rel_p in active.values():
+        part_rows = pq.read_table(safe_subpath(table_dir, *rel_p.split("/"))).to_pylist()
+        for r in part_rows:
+            by_tx[str(r["tx_id"])] = r
+    rows = list(by_tx.values())
     rows.sort(key=lambda r: (r["event_ts"], r["tx_id"]))
+    return last_ver, rows
+
+
+def reprocess_from_delta_ledger(
+    config: FintechConfig,
+    *,
+    restore_mode: str = "full_replace",
+) -> ReprocessReport:
+    """Re-procesa el ledger Delta Lake (`full_replace` elimina huérfanos en destino y verifica set de IDs; `incremental_merge` preserva previos)."""
+    if restore_mode not in {"full_replace", "incremental_merge"}:
+        raise ValueError(f"restore_mode inválido: '{restore_mode}'. Use 'full_replace' o 'incremental_merge'.")
+    table_dir = safe_subpath(config.delta_ledger_dir, "transactions_hist")
+    delta_ver, rows = _read_active_delta_rows(table_dir)
+    expected_tx_ids = {str(r["tx_id"]) for r in rows}
 
     account_states: dict[str, AccountKeyedState] = defaultdict(AccountKeyedState)
     now_utc = datetime.now(timezone.utc).isoformat()
@@ -1038,15 +1442,18 @@ def reprocess_from_delta_ledger(config: FintechConfig) -> ReprocessReport:
     with closing(_open_sqlite(config.warehouse_db_path)) as conn:
         conn.executescript(SERVING_SCHEMA)
         conn.execute("DELETE FROM fraud_alerts")
+        if restore_mode == "full_replace":
+            conn.execute("DELETE FROM transactions_ledger")
         for r in rows:
             ev_ts = datetime.fromisoformat(str(r["event_ts"]).replace("Z", "+00:00"))
-            score, rules, severity = _evaluate_fraud_rules(
+            score, rules, severity, _ = _evaluate_fraud_rules(
                 state=account_states[r["account_id"]],
                 amount_usd=float(r["amount_usd"]),
                 mcc=str(r["merchant_category"]),
                 country=str(r["country"]),
                 event_epoch=ev_ts.timestamp(),
                 config=config,
+                tx_id=str(r["tx_id"]),
             )
             is_flagged = 1 if score >= 35 else 0
             rules_str = ",".join(rules)
@@ -1154,7 +1561,13 @@ def reprocess_from_delta_ledger(config: FintechConfig) -> ReprocessReport:
                         now_utc,
                     ),
                 )
-        ledger_cnt = int(conn.execute("SELECT COUNT(*) FROM transactions_ledger").fetchone()[0])
+        actual_ids = {str(r[0]) for r in conn.execute("SELECT tx_id FROM transactions_ledger").fetchall()}
+        if restore_mode == "full_replace" and actual_ids != expected_tx_ids:
+            conn.rollback()
+            raise RuntimeError(
+                f"Inconsistencia de restauración full_replace: destino={len(actual_ids)} != snapshot={len(expected_tx_ids)}"
+            )
+        ledger_cnt = len(actual_ids)
         alerts_cnt = int(conn.execute("SELECT COUNT(*) FROM fraud_alerts").fetchone()[0])
         conn.commit()
 

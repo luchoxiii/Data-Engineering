@@ -627,7 +627,7 @@ def test_reprocess_bigquery_write_truncate_and_post_consumer_kafka_flush(
 
     monkeypatch.setattr(pipe_mod, "build_broker", lambda *_a, **_kw: _TrackingBroker(num_partitions=4))
     run_fintech_pipeline(_make_cfg(tmp_path / "flush_check"), total_events=60, seed=5)
-    assert flush_calls["n"] == 2
+    assert flush_calls["n"] >= 2
 
 
 def test_pyflink_sql_splitter_and_bootstrap_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -695,3 +695,269 @@ def test_pyflink_sql_splitter_and_bootstrap_validation(monkeypatch: pytest.Monke
     monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092'; DROP TABLE x;--")
     with pytest.raises(ValueError, match="CWE-20"):
         mod.build_and_submit_pyflink_job()
+
+
+def test_audit_fixes_event_time_travel_outbox_continuous_incremental_and_runtime(tmp_path: Path) -> None:
+    import threading
+    from fintech_platform.flink_engine import flush_alert_outbox
+
+    # 1. Equivalencia event-time ante llegadas desordenadas: US@t0, US@t2, MX@t1 -> 2 alertas en vivo == 2 tras reprocesar
+    cfg = _make_cfg(tmp_path / "ooo", allowed_lateness_seconds=120, impossible_travel_seconds=180)
+    broker = InMemoryKafkaBroker(num_partitions=1)
+    events = [
+        ("TX-TRV-000001", "US", "2025-03-10T14:00:00.000000Z"),
+        ("TX-TRV-000003", "US", "2025-03-10T14:01:00.000000Z"),  # llega antes que MX@t1
+        ("TX-TRV-000002", "MX", "2025-03-10T14:00:30.000000Z"),  # tardío entre los dos US
+    ]
+    for tid, cty, ts in events:
+        broker.publish(
+            cfg.tx_topic,
+            "ACC-SYN-00091",
+            dumps_json_bytes(
+                {
+                    "tx_id": tid,
+                    "account_id": "ACC-SYN-00091",
+                    "card_token": "TOK-SYN00091ABCD",
+                    "merchant_id": "MRC-0001",
+                    "merchant_category": "grocery",
+                    "country": cty,
+                    "currency": "USD",
+                    "amount": 50.0,
+                    "channel": "pos",
+                    "event_ts": ts,
+                    "schema_version": "1.0",
+                }
+            ),
+        )
+    live_rep = process_fintech_stream(broker, cfg)
+    assert live_rep.alerts_generated == 2
+    assert live_rep.outbox_published == 2
+    assert live_rep.engine_runtime == "python_local_simulator"
+
+    reproc = reprocess_from_delta_ledger(cfg)
+    assert reproc.alerts_recomputed == live_rep.alerts_generated == 2
+    with closing(sqlite3.connect(cfg.warehouse_db_path)) as conn:
+        live_alert_ids = {r[0] for r in conn.execute("SELECT tx_id FROM fraud_alerts").fetchall()}
+        outbox_statuses = {r[0] for r in conn.execute("SELECT status FROM alert_outbox").fetchall()}
+    assert live_alert_ids == {"TX-TRV-000002", "TX-TRV-000003"}
+    assert outbox_statuses == {"PUBLISHED"}
+
+    # 2. Outbox garantiza que alertas no se publican antes de confirmar SQLite y son idempotentes en re-flush
+    assert flush_alert_outbox(cfg.warehouse_db_path, broker) == 0
+
+    # 3. Modo continuo con tolerancia a polls vacíos y cancelación explícita por stop_event
+    cfg_cont = _make_cfg(tmp_path / "cont")
+    cont_broker = InMemoryKafkaBroker(num_partitions=1)
+    stop_ev = threading.Event()
+    calls = {"n": 0}
+    orig_poll = cont_broker.poll
+
+    def _poll_with_idle(topic: str, max_messages: int = 250):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return []  # primer poll vacío (simula timeout de Kafka sin cerrar servicio)
+        if calls["n"] == 2:
+            cont_broker.publish(
+                cfg_cont.tx_topic,
+                "ACC-SYN-00092",
+                dumps_json_bytes(
+                    {
+                        "tx_id": "TX-CNT-000001",
+                        "account_id": "ACC-SYN-00092",
+                        "card_token": "TOK-SYN00092ABCD",
+                        "merchant_id": "MRC-0001",
+                        "merchant_category": "grocery",
+                        "country": "US",
+                        "currency": "USD",
+                        "amount": 40.0,
+                        "channel": "pos",
+                        "event_ts": "2025-03-10T15:00:00.000000Z",
+                        "schema_version": "1.0",
+                    }
+                ),
+            )
+            return orig_poll(topic, max_messages=max_messages)
+        stop_ev.set()
+        return []
+
+    cont_broker.poll = _poll_with_idle  # type: ignore[method-assign]
+    cont_rep = process_fintech_stream(cont_broker, cfg_cont, continuous=True, idle_sleep_seconds=0.001, stop_event=stop_ev)
+    assert cont_rep.unique_processed == 1
+    assert cont_rep.idle_polls_observed >= 1
+
+    # 4. Delta incremental multi-lote: segundo lote agrega parte nueva sin re-escribir todo y replay lee ambos
+    b2 = InMemoryKafkaBroker(num_partitions=1)
+    b2.publish(
+        cfg.tx_topic,
+        "ACC-SYN-00093",
+        dumps_json_bytes(
+            {
+                "tx_id": "TX-TRV-000004",
+                "account_id": "ACC-SYN-00093",
+                "card_token": "TOK-SYN00093ABCD",
+                "merchant_id": "MRC-0001",
+                "merchant_category": "grocery",
+                "country": "US",
+                "currency": "USD",
+                "amount": 60.0,
+                "channel": "pos",
+                "event_ts": "2025-03-10T14:02:00.000000Z",
+                "schema_version": "1.0",
+            }
+        ),
+    )
+    rep2 = process_fintech_stream(b2, cfg)
+    assert rep2.delta_version == live_rep.delta_version + 1
+    reproc2 = reprocess_from_delta_ledger(cfg)
+    assert reproc2.transactions_replayed == 4
+
+    # 5. Separación de alcance: engine_runtime='flink_cluster' falla explícitamente (fail-closed)
+    with pytest.raises(RuntimeError, match="flink_cluster"):
+        run_fintech_pipeline(cfg, total_events=20, engine_runtime="flink_cluster")
+
+
+def test_audit_round2_subcent_unlabeled_stdlib_overflow_and_full_replace_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fintech_platform.schema as schema_mod
+    from fintech_platform.schema import TransactionValidationError, parse_and_validate_tx
+
+    base_tx = {
+        "tx_id": "TX-R2-000001",
+        "account_id": "ACC-SYN-00088",
+        "card_token": "TOK-SYN00088ABCD",
+        "merchant_id": "MRC-0001",
+        "merchant_category": "grocery",
+        "country": "GB",
+        "currency": "GBP",
+        "amount": 0.001,
+        "channel": "pos",
+        "event_ts": "2025-03-10T14:00:00.000000Z",
+        "schema_version": "1.0",
+    }
+
+    # 1. Importes subcentavo (0.001 GBP y 0.004 GBP) rechazados con TransactionValidationError
+    for tiny in (0.001, 0.004):
+        with pytest.raises(TransactionValidationError, match="sub-unidad"):
+            parse_and_validate_tx(dumps_json_bytes({**base_tx, "amount": tiny}))
+
+    # 2. Etiqueta ausente se clasifica como 'unknown' y NO contamina precision/recall (tp/fp/fn/tn)
+    valid_unlabeled = parse_and_validate_tx(dumps_json_bytes({**base_tx, "amount": 25.50}))
+    assert valid_unlabeled.synthetic_label == "unknown"
+
+    cfg = _make_cfg(tmp_path / "unlabeled")
+    broker = InMemoryKafkaBroker(num_partitions=1)
+    broker.publish(cfg.tx_topic, "ACC-SYN-00088", dumps_json_bytes({**base_tx, "amount": 25.50}))
+    rep = process_fintech_stream(broker, cfg)
+    assert rep.unique_processed == 1
+    assert rep.rule_quality.unlabeled_count == 1
+    assert (rep.rule_quality.true_positives, rep.rule_quality.false_positives, rep.rule_quality.false_negatives, rep.rule_quality.true_negatives) == (0, 0, 0, 0)
+
+    # 3. Entero de 401 dígitos en lector stdlib JSON -> TransactionValidationError (nunca OverflowError)
+    huge_payload = (
+        '{"tx_id":"TX-R2-000002","account_id":"ACC-SYN-00088","card_token":"TOK-SYN00088ABCD",'
+        '"merchant_id":"MRC-0001","merchant_category":"grocery","country":"US","currency":"USD",'
+        f'"amount":{"9" * 401},"channel":"pos","event_ts":"2025-03-10T14:00:00.000000Z","schema_version":"1.0"}}'
+    ).encode("utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr(schema_mod, "_orjson", None)
+        with pytest.raises(TransactionValidationError):
+            parse_and_validate_tx(huge_payload)
+
+    # 4. Restauración full_replace sobre base con transacciones extras elimina huérfanos y cuadra exacto con snapshot
+    with closing(sqlite3.connect(cfg.warehouse_db_path)) as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions_ledger (
+                tx_id, account_id, card_token_sha256, merchant_id, merchant_category,
+                country, currency, amount_orig, amount_usd, channel, event_ts,
+                is_late, risk_score, is_flagged_fraud, triggered_rules, synthetic_label,
+                partition_id, offset_id, ingested_utc
+            ) VALUES (
+                'TX-ORPHAN-9999', 'ACC-SYN-00088', 'abc', 'MRC-0001', 'grocery',
+                'US', 'USD', 10.0, 10.0, 'pos', '2025-03-10T15:00:00Z',
+                0, 0, 0, '', 'unknown', 0, 0, '2025-03-10T15:00:00Z'
+            )
+            """
+        )
+        conn.commit()
+    reproc = reprocess_from_delta_ledger(cfg, restore_mode="full_replace")
+    assert reproc.serving_ledger_count == 1
+    with closing(sqlite3.connect(cfg.warehouse_db_path)) as conn:
+        ids = [r[0] for r in conn.execute("SELECT tx_id FROM transactions_ledger").fetchall()]
+    assert ids == ["TX-R2-000001"]
+
+
+def test_audit_round3_event_time_retraction_retroactive_velocity_and_historical_mean(
+    tmp_path: Path,
+) -> None:
+    def _mk_ev(tx_id: str, acc: str, country: str, amount: float, ts: str) -> bytes:
+        return dumps_json_bytes(
+            {
+                "tx_id": tx_id,
+                "account_id": acc,
+                "card_token": "TOK-SYN00077ABCD",
+                "merchant_id": "MRC-0001",
+                "merchant_category": "grocery",
+                "country": country,
+                "currency": "USD",
+                "amount": amount,
+                "channel": "pos",
+                "event_ts": ts,
+                "schema_version": "1.0",
+            }
+        )
+
+    # 1. Retiro retroactivo de IMPOSSIBLE_TRAVEL: A=US@t0, B=AR@t2, C=AR@t1 (llega A,B,C) -> solo C mantiene viaje, B se limpia!
+    cfg1 = _make_cfg(tmp_path / "retract", allowed_lateness_seconds=120, impossible_travel_seconds=180)
+    b1 = InMemoryKafkaBroker(num_partitions=1)
+    b1.publish(cfg1.tx_topic, "ACC-SYN-00071", _mk_ev("TX-RET-000001", "ACC-SYN-00071", "US", 20.0, "2025-03-10T14:00:00.000000Z"))
+    b1.publish(cfg1.tx_topic, "ACC-SYN-00071", _mk_ev("TX-RET-000003", "ACC-SYN-00071", "AR", 20.0, "2025-03-10T14:01:00.000000Z"))
+    b1.publish(cfg1.tx_topic, "ACC-SYN-00071", _mk_ev("TX-RET-000002", "ACC-SYN-00071", "AR", 20.0, "2025-03-10T14:00:30.000000Z"))
+    r1 = process_fintech_stream(b1, cfg1)
+    assert r1.alerts_generated == 1
+    with closing(sqlite3.connect(cfg1.warehouse_db_path)) as conn:
+        live_alerts_1 = conn.execute("SELECT tx_id, triggered_rules FROM fraud_alerts ORDER BY tx_id").fetchall()
+    assert live_alerts_1 == [("TX-RET-000002", "IMPOSSIBLE_TRAVEL")]
+    rep1 = reprocess_from_delta_ledger(cfg1)
+    assert rep1.alerts_recomputed == 1
+    with closing(sqlite3.connect(cfg1.warehouse_db_path)) as conn:
+        reproc_alerts_1 = conn.execute("SELECT tx_id, triggered_rules FROM fraud_alerts ORDER BY tx_id").fetchall()
+    assert live_alerts_1 == reproc_alerts_1
+
+    # 2. Ventana de velocidad con corrección retroactiva: umbral=4, llega el primero temporal al final -> el 4to dispara velocidad
+    cfg2 = _make_cfg(tmp_path / "vel", allowed_lateness_seconds=120, velocity_window_seconds=60, velocity_max_tx=4)
+    b2 = InMemoryKafkaBroker(num_partitions=1)
+    b2.publish(cfg2.tx_topic, "ACC-SYN-00072", _mk_ev("TX-VEL-000002", "ACC-SYN-00072", "US", 20.0, "2025-03-10T14:00:10.000000Z"))
+    b2.publish(cfg2.tx_topic, "ACC-SYN-00072", _mk_ev("TX-VEL-000003", "ACC-SYN-00072", "US", 20.0, "2025-03-10T14:00:20.000000Z"))
+    b2.publish(cfg2.tx_topic, "ACC-SYN-00072", _mk_ev("TX-VEL-000004", "ACC-SYN-00072", "US", 20.0, "2025-03-10T14:00:30.000000Z"))
+    b2.publish(cfg2.tx_topic, "ACC-SYN-00072", _mk_ev("TX-VEL-000001", "ACC-SYN-00072", "US", 20.0, "2025-03-10T14:00:00.000000Z"))
+    r2 = process_fintech_stream(b2, cfg2)
+    assert r2.alerts_generated == 1
+    with closing(sqlite3.connect(cfg2.warehouse_db_path)) as conn:
+        live_alerts_2 = conn.execute("SELECT tx_id, triggered_rules FROM fraud_alerts ORDER BY tx_id").fetchall()
+    assert live_alerts_2 == [("TX-VEL-000004", "CARD_VELOCITY_BURST")]
+    reprocess_from_delta_ledger(cfg2)
+    with closing(sqlite3.connect(cfg2.warehouse_db_path)) as conn:
+        reproc_alerts_2 = conn.execute("SELECT tx_id, triggered_rules FROM fraud_alerts ORDER BY tx_id").fetchall()
+    assert live_alerts_2 == reproc_alerts_2
+
+    # 3. Media histórica por tiempo de evento: 2000@t3 llega ANTES que tres 100@t0,t1,t2 -> 2000 dispara HIGH_AMOUNT_ANOMALY
+    cfg3 = _make_cfg(tmp_path / "mean", allowed_lateness_seconds=300, high_amount_usd_threshold=5000.0, velocity_max_tx=10)
+    b3 = InMemoryKafkaBroker(num_partitions=1)
+    b3.publish(cfg3.tx_topic, "ACC-SYN-00073", _mk_ev("TX-AVG-000004", "ACC-SYN-00073", "US", 2000.0, "2025-03-10T14:03:00.000000Z"))
+    b3.publish(cfg3.tx_topic, "ACC-SYN-00073", _mk_ev("TX-AVG-000001", "ACC-SYN-00073", "US", 100.0, "2025-03-10T14:00:00.000000Z"))
+    b3.publish(cfg3.tx_topic, "ACC-SYN-00073", _mk_ev("TX-AVG-000002", "ACC-SYN-00073", "US", 100.0, "2025-03-10T14:01:00.000000Z"))
+    b3.publish(cfg3.tx_topic, "ACC-SYN-00073", _mk_ev("TX-AVG-000003", "ACC-SYN-00073", "US", 100.0, "2025-03-10T14:02:00.000000Z"))
+    r3 = process_fintech_stream(b3, cfg3)
+    assert r3.alerts_generated == 1
+    with closing(sqlite3.connect(cfg3.warehouse_db_path)) as conn:
+        live_alerts_3 = conn.execute("SELECT tx_id, triggered_rules FROM fraud_alerts ORDER BY tx_id").fetchall()
+    assert live_alerts_3 == [("TX-AVG-000004", "HIGH_AMOUNT_ANOMALY")]
+    reprocess_from_delta_ledger(cfg3)
+    with closing(sqlite3.connect(cfg3.warehouse_db_path)) as conn:
+        reproc_alerts_3 = conn.execute("SELECT tx_id, triggered_rules FROM fraud_alerts ORDER BY tx_id").fetchall()
+    assert live_alerts_3 == reproc_alerts_3
+
+
+

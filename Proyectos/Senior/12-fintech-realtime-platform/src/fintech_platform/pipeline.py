@@ -26,8 +26,18 @@ def run_fintech_pipeline(
     config: FintechConfig,
     total_events: int | None = None,
     seed: int = 42,
+    *,
+    engine_runtime: str = "python_local",
 ) -> tuple[GeneratorStats, FintechProcessingReport]:
-    """Ejecuta el ciclo completo: productor sintético -> Kafka particionado -> Flink stateful -> Delta + Serving."""
+    """Ejecuta el simulador local Python o bloquea con error explícito si se solicita un cluster Flink distribuido."""
+    if engine_runtime == "flink_cluster":
+        raise RuntimeError(
+            "engine_runtime='flink_cluster' requiere desplegar el job distribuido en Apache Flink "
+            "(ver compose.yaml + flink/fraud_detection_job.sql + flink/pyflink_job.py). "
+            "El motor Python local no sustituye un cluster Flink distribuido."
+        )
+    if engine_runtime != "python_local":
+        raise ValueError(f"engine_runtime inválido: '{engine_runtime}'. Use 'python_local' o 'flink_cluster'.")
     n = total_events if total_events is not None else config.default_events_count
     if not (20 <= n <= 500_000):
         raise ValueError(f"total_events fuera de rango [20, 500000]: {n}")
@@ -67,6 +77,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--reprocess", action="store_true", help="Re-procesa el ledger Delta Lake sin duplicar datos.")
     parser.add_argument("--mode", choices=("memory", "kafka"), default=None)
     parser.add_argument("--warehouse", choices=("sqlite", "bigquery", "redshift"), default=None)
+    parser.add_argument("--engine-runtime", choices=("python_local", "flink_cluster"), default="python_local")
     parser.add_argument("--json-summary", action="store_true", help="Imprime métricas completas en JSON.")
     return parser.parse_args(argv)
 
@@ -111,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         events_n = 10_000 if args.load_test else args.events
-        gen, proc = run_fintech_pipeline(config, total_events=events_n)
+        gen, proc = run_fintech_pipeline(config, total_events=events_n, engine_runtime=args.engine_runtime)
         if args.json_summary:
             print(
                 json.dumps(

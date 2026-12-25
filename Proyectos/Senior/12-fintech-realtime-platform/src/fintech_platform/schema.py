@@ -1,12 +1,12 @@
-"""Contrato estricto de transacciones fintech v1.0 (PCI-safe, acelerado con orjson Rust SIMD)."""
+"""Contrato estricto de transacciones fintech v1.0 (PCI-safe, Decimal exacto por moneda, acelerado con orjson)."""
 
 from __future__ import annotations
 
 import json
-import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 try:
@@ -22,7 +22,16 @@ VALID_MCC = frozenset({"grocery", "retail", "travel", "utilities", "crypto_excha
 VALID_COUNTRIES = frozenset({"US", "AR", "BR", "MX", "ES", "GB", "DE", "JP", "SG"})
 VALID_CURRENCIES = frozenset({"USD", "EUR", "GBP", "ARS", "BRL", "MXN"})
 VALID_CHANNELS = frozenset({"pos", "ecommerce", "mobile_wallet", "atm", "wire"})
-VALID_LABELS = frozenset({"normal", "fraud"})
+VALID_LABELS = frozenset({"normal", "fraud", "unknown"})
+
+CURRENCY_DECIMALS: dict[str, int] = {
+    "USD": 2,
+    "EUR": 2,
+    "GBP": 2,
+    "BRL": 2,
+    "MXN": 2,
+    "ARS": 2,
+}
 FX_TO_USD: dict[str, float] = {
     "USD": 1.0,
     "EUR": 1.08,
@@ -31,6 +40,7 @@ FX_TO_USD: dict[str, float] = {
     "MXN": 0.058,
     "ARS": 0.001,
 }
+FX_TO_USD_DEC: dict[str, Decimal] = {k: Decimal(str(v)) for k, v in FX_TO_USD.items()}
 
 REQUIRED_FIELDS = frozenset(
     {
@@ -49,6 +59,7 @@ REQUIRED_FIELDS = frozenset(
 )
 ALLOWED_FIELDS = REQUIRED_FIELDS | {"notes", "synthetic_label"}
 MAX_AMOUNT = 500_000.0
+MAX_AMOUNT_DEC = Decimal("500000.00")
 
 
 @dataclass(frozen=True)
@@ -67,7 +78,7 @@ class TransactionEvent:
     event_ts_iso: str
     schema_version: str
     notes: str = ""
-    synthetic_label: str = "normal"
+    synthetic_label: str = "unknown"
 
 
 class TransactionValidationError(ValueError):
@@ -80,8 +91,41 @@ def dumps_json_bytes(obj: dict[str, Any]) -> bytes:
     return json.dumps(obj).encode("utf-8")
 
 
+def _parse_amount_decimal(raw_amount: Any, currency: str) -> tuple[Decimal, Decimal]:
+    """Valida amount con precisión decimal por moneda antes de convertir a USD (evita OverflowError y subcentavos)."""
+    if isinstance(raw_amount, bool) or not isinstance(raw_amount, (int, float, Decimal)):
+        raise TransactionValidationError("amount debe ser numérico.")
+    try:
+        dec = raw_amount if isinstance(raw_amount, Decimal) else Decimal(str(raw_amount))
+    except (InvalidOperation, ValueError, OverflowError) as exc:
+        raise TransactionValidationError(f"amount numérico inválido o desbordado: {type(exc).__name__}") from exc
+
+    if not dec.is_finite() or dec <= Decimal("0") or dec > MAX_AMOUNT_DEC:
+        raise TransactionValidationError(f"amount fuera de rango: {raw_amount}")
+
+    decimals = CURRENCY_DECIMALS.get(currency, 2)
+    quantum = Decimal("1").scaleb(-decimals)
+    min_unit = quantum
+    if dec < min_unit:
+        raise TransactionValidationError(
+            f"amount sub-unidad para '{currency}' ({dec} < {min_unit}): rechazado antes de redondear a cero."
+        )
+    try:
+        amount_orig_dec = dec.quantize(quantum, rounding=ROUND_HALF_UP)
+        usd_quantum = Decimal("0.01")
+        amount_usd_dec = (amount_orig_dec * FX_TO_USD_DEC[currency]).quantize(usd_quantum, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, OverflowError) as exc:
+        raise TransactionValidationError(f"Error de cuantización decimal en amount: {type(exc).__name__}") from exc
+
+    if amount_orig_dec <= Decimal("0") or amount_usd_dec <= Decimal("0"):
+        raise TransactionValidationError(
+            f"amount redondea a cero tras conversión FX ({currency} -> USD): {raw_amount}"
+        )
+    return amount_orig_dec, amount_usd_dec
+
+
 def parse_and_validate_tx(raw_payload: bytes, max_event_bytes: int = 32768) -> TransactionEvent:
-    """Valida tamaño, JSON, contrato estricto y ausencia de PAN real (PCI-DSS)."""
+    """Valida tamaño, JSON (normalizando errores orjson/stdlib), contrato estricto, decimales y PCI-DSS."""
     try:
         validate_event_size(raw_payload, max_event_bytes)
     except ValueError as exc:
@@ -92,7 +136,7 @@ def parse_and_validate_tx(raw_payload: bytes, max_event_bytes: int = 32768) -> T
             obj = _orjson.loads(raw_payload)
         else:
             obj = json.loads(raw_payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError, OverflowError) as exc:
         raise TransactionValidationError(f"JSON inválido, profundo o no UTF-8: {type(exc).__name__}") from exc
 
     if not isinstance(obj, dict):
@@ -145,12 +189,7 @@ def parse_and_validate_tx(raw_payload: bytes, max_event_bytes: int = 32768) -> T
     if schema_version != "1.0":
         raise TransactionValidationError(f"schema_version no soportada: '{schema_version}'")
 
-    raw_amount: Any = obj.get("amount")
-    if isinstance(raw_amount, bool) or not isinstance(raw_amount, (int, float)):
-        raise TransactionValidationError("amount debe ser numérico.")
-    amount = float(raw_amount)
-    if not math.isfinite(amount) or amount <= 0.0 or amount > MAX_AMOUNT:
-        raise TransactionValidationError(f"amount fuera de rango: {raw_amount}")
+    amount_orig_dec, amount_usd_dec = _parse_amount_decimal(obj.get("amount"), currency)
 
     raw_ts = _req_str("event_ts", 10, 40)
     try:
@@ -165,11 +204,14 @@ def parse_and_validate_tx(raw_payload: bytes, max_event_bytes: int = 32768) -> T
     if contains_raw_pan(raw_notes):
         raise TransactionValidationError("Posible PAN real detectado en notes (bloqueado PCI-DSS).")
 
-    raw_label = obj.get("synthetic_label", "normal")
-    if not isinstance(raw_label, str) or raw_label.lower() not in VALID_LABELS:
-        raise TransactionValidationError(f"synthetic_label inválido: '{raw_label}'")
+    if "synthetic_label" not in obj or obj.get("synthetic_label") is None:
+        label_norm = "unknown"
+    else:
+        raw_label = obj.get("synthetic_label")
+        if not isinstance(raw_label, str) or raw_label.strip().lower() not in VALID_LABELS:
+            raise TransactionValidationError(f"synthetic_label inválido: '{raw_label}'")
+        label_norm = raw_label.strip().lower()
 
-    amount_usd = round(amount * FX_TO_USD[currency], 2)
     return TransactionEvent(
         tx_id=tx_id,
         account_id=account_id,
@@ -178,12 +220,12 @@ def parse_and_validate_tx(raw_payload: bytes, max_event_bytes: int = 32768) -> T
         merchant_category=mcc,
         country=country,
         currency=currency,
-        amount_orig=round(amount, 2),
-        amount_usd=amount_usd,
+        amount_orig=float(amount_orig_dec),
+        amount_usd=float(amount_usd_dec),
         channel=channel,
         event_ts=parsed_ts,
         event_ts_iso=parsed_ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         schema_version=schema_version,
         notes=raw_notes.strip(),
-        synthetic_label=raw_label.lower(),
+        synthetic_label=label_norm,
     )
