@@ -1,2 +1,0 @@
-[console_scripts]
-fintech-platform = fintech_platform.pipeline:main
