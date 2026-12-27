@@ -72,6 +72,31 @@ flowchart LR
 - **A03 — Inyección (`CWE-89`, `CWE-1236`):** SQL 100% parametrizado y sanitización anti-CSV Formula Injection (acelerada opcionalmente con `portfolio_fast_core` en Rust).
 - **A04 / A05 — DoS y Contenedores (`CWE-400`, `CWE-250`):** `MAX_INPUT_FILE_MB`, validación de longitudes `VARCHAR`, `Containerfile` no-root (`USER appuser`, UID `10001`) y PostgreSQL en `127.0.0.1` con `no-new-privileges:true`.
 
+## Integración y Aceleración con Rust
+
+Este proyecto integra de forma nativa el crate compartido **`portfolio_fast_core`** ([rust_core/README.md](../../../rust_core/README.md)), compilado en Rust puro (`cdylib` sin dependencias externas, expuesto vía `ctypes`) para acelerar la sanitización OWASP `CWE-1236` en cuarentena.
+
+| Módulo consumidor | Funciones Rust (`portfolio_fast_core`) | Uso en el pipeline | Fallback automático |
+| :--- | :--- | :--- | :--- |
+| `src/retail_etl/transform.py` | `sanitize_csv_value_rs`, `sanitize_csv_batch` | `sanitize_csv_value()` (celda individual) y `save_quarantine()` (sanitización en lote por columna contra CSV Formula Injection preservando números negativos puros) | Python puro sin dependencias externas (`FORMULA_PREFIXES` + `SAFE_NEGATIVE_NUM_RE`) cuando el binario nativo no está instalado |
+
+### Compilación e instalación opcional del acelerador nativo
+
+Si el paquete `portfolio_fast_core` no está instalado, el pipeline opera automáticamente con el fallback en Python puro con paridad funcional garantizada. Para habilitar la aceleración nativa en Rust:
+
+```powershell
+# 1. Compilar el crate compartido en modo release (desde la raíz de 01-retail-etl)
+cargo build --release --manifest-path ../../../rust_core/Cargo.toml
+
+# 2. Copiar la biblioteca nativa (Windows .dll; en Linux .so / macOS .dylib según rust_core/README.md)
+Copy-Item ../../../rust_core/target/release/portfolio_fast_core.dll ../../../rust_core/python/portfolio_fast_core/portfolio_fast_core.dll -Force
+
+# 3. Instalar el wrapper en el entorno virtual del proyecto
+pip install --no-deps --no-build-isolation ../../../rust_core
+```
+
+Consulta [rust_core/README.md](../../../rust_core/README.md) para instrucciones completas en Linux/macOS y ejecución de `cargo test`.
+
 ## Reglas de calidad y transformación
 
 - **Normalización de encabezados:** convierte nombres de columnas con espacios o mayúsculas (`Transaction ID`, `Sale Date`) a `snake_case`.
@@ -181,63 +206,204 @@ python -m retail_etl.pipeline --input data/raw/sales_2025_01.csv
 
 > **Nota de puerto local:** si ya tenés un servicio PostgreSQL nativo ocupando `localhost:5432`, cambiá `POSTGRES_PORT=5433` en `.env` al usar `docker compose` / `podman compose`.
 
-## Despliegue y carga en la nube (PostgreSQL administrado)
+## Despliegue y carga en la nube (Guía Multi-Cloud: AWS, Azure y GCP)
 
-Este pipeline es agnóstico de proveedor y puede cargar directamente en **AWS RDS for PostgreSQL**, **GCP Cloud SQL for PostgreSQL** o **Azure Database for PostgreSQL**:
+Este pipeline tiene **soporte nativo para PostgreSQL administrado** (`psycopg` con `POSTGRES_SSLMODE`, `POSTGRES_SSLROOTCERT` y detección automática de sockets Unix `/cloudsql/...` en `src/retail_etl/config.py`), por lo que el mismo paquete (`retail-etl`) y contenedor endurecido (`Containerfile`) operan de forma nativa sobre **AWS RDS for PostgreSQL**, **Azure Database for PostgreSQL** y **GCP Cloud SQL for PostgreSQL**.
 
-1. **Configurar variables de entorno con TLS obligatorio en `.env` (o Secret Manager / Key Vault):**
+> **Soporte en el repositorio:**
+> - **Nativo (PostgreSQL + `Containerfile`):** AWS RDS, Azure Database for PostgreSQL y GCP Cloud SQL (incluyendo detección automática de Cloud SQL Auth Proxy `/cloudsql/...`).
+> - **Integración portable de almacenamiento/orquestación:** sincronización previa de lotes CSV desde S3 / ADLS Gen2 / Cloud Storage hacia `data/raw/` antes de invocar `retail-etl`.
 
-   ```env
-   POSTGRES_HOST=tu-instancia.region.rds.amazonaws.com
-   POSTGRES_PORT=5432
-   POSTGRES_DB=retail_db
-   POSTGRES_USER=retail_etl_user
-   POSTGRES_PASSWORD=<secreto-gestionado>
-   POSTGRES_SSLMODE=verify-full
-   POSTGRES_CONNECT_TIMEOUT=15
-   ```
+### Matriz de equivalencias Multi-Cloud
 
-   *(Usar `POSTGRES_SSLMODE=require` si el proveedor no requiere certificado CA customizado en el cliente, o definir `POSTGRES_SSLROOTCERT=/ruta/a/server-ca.pem` para `verify-ca`/`verify-full` en GCP Cloud SQL.)*
+| Capa del pipeline | AWS | Microsoft Azure | Google Cloud Platform (GCP) |
+| :--- | :--- | :--- | :--- |
+| **Almacenamiento CSV / Cuarentena** | Amazon S3 (`s3://<BUCKET>/raw/` y `quarantine/`) | ADLS Gen2 (`datalake/raw/` y `quarantine/`) | Cloud Storage (`gs://<BUCKET>/raw/` y `quarantine/`) |
+| **Cómputo y Orquestación** | Amazon ECS Fargate + EventBridge Scheduler | Azure Container Apps Jobs (Scheduled) | Cloud Run Jobs + Cloud Scheduler |
+| **Base de datos destino** | Amazon RDS for PostgreSQL (nativo) | Azure Database for PostgreSQL Flexible Server (nativo) | Cloud SQL for PostgreSQL (nativo + Auth Proxy) |
+| **Secretos e Identidad (IAM)** | IAM Task Role / OIDC + AWS Secrets Manager | Entra ID Managed Identity + Azure Key Vault | ADC / Workload Identity Federation + Secret Manager |
+| **Observabilidad y Auditoría** | CloudWatch Logs + tabla `retail.etl_runs` | Azure Monitor / Log Analytics + `retail.etl_runs` | Cloud Logging + tabla `retail.etl_runs` |
 
-   **Ejecución nativa en GCP (Cloud Run Job + Cloud SQL for PostgreSQL):**
-   Cuando se monta Cloud SQL mediante Auth Proxy (`--set-cloudsql-instances`), el socket Unix queda en `/cloudsql/<PROJECT>:<REGION>:<INSTANCE>` (túnel mTLS gestionado por GCP). `DatabaseConfig` detecta automáticamente `POSTGRES_HOST=/cloudsql/...` y evita el fallo de `sslmode=require` sobre sockets Unix:
+### Variables base con TLS obligatorio (común a las 3 nubes)
+
+```env
+POSTGRES_HOST=<RDS_OR_AZURE_OR_CLOUDSQL_HOST>
+POSTGRES_PORT=5432
+POSTGRES_DB=retail_db
+POSTGRES_USER=retail_etl_user
+POSTGRES_PASSWORD=<managed-secret-from-vault>
+POSTGRES_SSLMODE=verify-full
+# Opcional cuando el proveedor requiere CA raíz personalizada:
+# POSTGRES_SSLROOTCERT=/ruta/a/ca-bundle.pem
+POSTGRES_CONNECT_TIMEOUT=15
+RAW_DATA_DIR=data/raw
+QUARANTINE_DIR=data/quarantine
+```
+
+*(Usar `POSTGRES_SSLMODE=require` si el entorno no monta el certificado CA raíz, o `POSTGRES_SSLROOTCERT` para `verify-ca`/`verify-full`.)*
+
+---
+
+### Integración en AWS
+
+1. **Autenticación IAM / OIDC y secreto de base de datos** (evitando credenciales estáticas en código):
 
    ```bash
-   gcloud run jobs deploy retail-etl-job \
-     --image=<REGION>-docker.pkg.dev/<PROJECT>/data-eng/retail-etl:latest \
-     --region=<REGION> \
-     --set-cloudsql-instances=<PROJECT>:<REGION>:<INSTANCE> \
-     --set-env-vars="POSTGRES_HOST=/cloudsql/<PROJECT>:<REGION>:<INSTANCE>,POSTGRES_DB=retail_db,POSTGRES_USER=retail_etl_user" \
-     --set-secrets="POSTGRES_PASSWORD=retail-etl-pg-password:latest"
-   gcloud run jobs execute retail-etl-job --region=<REGION>
+   aws sts get-caller-identity
+
+   # Guardar la contraseña de RDS en AWS Secrets Manager
+   aws secretsmanager create-secret \
+     --name "retail-etl/postgres-password" \
+     --secret-string "<STRONG_DB_PASSWORD>" \
+     --region <REGION>
    ```
 
-2. **Inicializar el esquema y las tablas en la base cloud** (opcional, `retail-etl` también ejecuta `sql/01_schema.sql` de forma idempotente):
+2. **Publicar la imagen del `Containerfile` en Amazon ECR y sincronizar CSVs en S3:**
 
-   ```powershell
-   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/01_schema.sql
+   ```bash
+   aws ecr get-login-password --region <REGION> | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com
+   docker build -t <ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/retail-etl:latest -f Containerfile .
+   docker push <ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/retail-etl:latest
+
+   # Respaldar lotes de entrada en S3 (opcional para staging)
+   aws s3 sync data/raw/ "s3://<BUCKET>/retail-etl/raw/" --sse AES256
    ```
 
-3. **Cargar los archivos CSV en la nube** (desde CLI local, VM, Cloud Run Job, AWS ECS Task o Azure Container Apps):
+3. **Inicializar esquema y ejecutar carga en Amazon RDS for PostgreSQL:**
 
-   ```powershell
-   # Cargar todos los CSV presentes en data/raw/
+   ```bash
+   # Descargar CA global de RDS para verify-full y aplicar sql/01_schema.sql
+   curl -sSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o rds-global-bundle.pem
+   export POSTGRES_HOST="<RDS_ENDPOINT>"
+   export POSTGRES_SSLMODE="verify-full"
+   export POSTGRES_SSLROOTCERT="$PWD/rds-global-bundle.pem"
+   export POSTGRES_PASSWORD="$(aws secretsmanager get-secret-value --secret-id retail-etl/postgres-password --query SecretString --output text --region <REGION>)"
+
+   psql "host=$POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=verify-full sslrootcert=$POSTGRES_SSLROOTCERT" -f sql/01_schema.sql
    retail-etl
+   ```
 
-   # O cargar un archivo específico con UPSERT idempotente
+4. **Ejecución serverless programada (ECS Fargate + EventBridge):**
+
+   ```bash
+   # Ejecutar tarea one-shot en ECS Fargate usando IAM Execution Role con lectura a Secrets Manager
+   aws ecs run-task \
+     --cluster <ECS_CLUSTER> \
+     --launch-type FARGATE \
+     --task-definition retail-etl-task \
+     --network-configuration "awsvpcConfiguration={subnets=[<SUBNET_ID>],securityGroups=[<SG_ID>],assignPublicIp=DISABLED}" \
+     --region <REGION>
+   ```
+
+   Verificar KPIs y auditoría con `psql ... -f sql/02_analytics_queries.sql` y subir cuarentena (`data/quarantine/`) a `s3://<BUCKET>/retail-etl/quarantine/`.
+
+---
+
+### Integración en Microsoft Azure
+
+1. **Autenticación con Entra ID (`az login`), Key Vault y registro de contenedores (ACR):**
+
+   ```bash
+   az login
+   az account set --subscription "<SUBSCRIPTION_ID>"
+
+   # Guardar secreto en Azure Key Vault (autenticado con RBAC / Managed Identity)
+   az keyvault secret set \
+     --vault-name "<KEY_VAULT>" \
+     --name "retail-etl-pg-password" \
+     --value "<STRONG_DB_PASSWORD>"
+
+   # Construir y publicar el Containerfile en ACR
+   az acr build --registry "<ACR_NAME>" --image retail-etl:latest --file Containerfile .
+   ```
+
+2. **Subir lotes CSV a ADLS Gen2 (opcional) e inicializar Azure Database for PostgreSQL:**
+
+   ```bash
+   az storage fs directory upload \
+     --account-name "<STORAGE_ACCOUNT>" \
+     --file-system datalake \
+     --source "data/raw" \
+     --destination-path "retail-etl/raw" \
+     --auth-mode login
+
+   export POSTGRES_HOST="<PG_SERVER>.postgres.database.azure.com"
+   export POSTGRES_SSLMODE="require"
+   export POSTGRES_PASSWORD="$(az keyvault secret show --vault-name <KEY_VAULT> --name retail-etl-pg-password --query value -o tsv)"
+
+   psql "host=$POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/01_schema.sql
    retail-etl --input data/raw/sales_2025_02.csv
    ```
 
-   Con contenedor endurecido (`Containerfile`):
+3. **Desplegar como Azure Container Apps Job programado (con Managed Identity + Key Vault):**
 
-   ```powershell
-   podman build -t retail-etl:latest -f Containerfile .
-   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-etl:latest
+   ```bash
+   az containerapp job create \
+     --name retail-etl-job \
+     --resource-group "<RESOURCE_GROUP>" \
+     --environment "<ACA_ENV>" \
+     --trigger-type Schedule \
+     --cron-expression "0 3 * * *" \
+     --image "<ACR_NAME>.azurecr.io/retail-etl:latest" \
+     --system-assigned \
+     --secrets "pg-pass=keyvaultref:https://<KEY_VAULT>.vault.azure.net/secrets/retail-etl-pg-password,identityref:system" \
+     --env-vars "POSTGRES_HOST=<PG_SERVER>.postgres.database.azure.com" "POSTGRES_DB=retail_db" "POSTGRES_USER=retail_etl_user" "POSTGRES_SSLMODE=require" "POSTGRES_PASSWORD=secretref:pg-pass"
+
+   az containerapp job start --name retail-etl-job --resource-group "<RESOURCE_GROUP>"
    ```
 
-4. **Verificar auditoría de carga y métricas analíticas:**
+   Verificar la corrida con `psql ... -f sql/02_analytics_queries.sql`.
+
+---
+
+### Integración en Google Cloud Platform (GCP)
+
+1. **Autenticación con ADC / Service Account, Artifact Registry y Secret Manager:**
+
+   ```bash
+   gcloud auth login
+   gcloud auth application-default login
+   gcloud config set project "<PROJECT_ID>"
+
+   printf '%s' "<STRONG_DB_PASSWORD>" | gcloud secrets create retail-etl-pg-password --data-file=-
+
+   # Subir imagen del Containerfile a Artifact Registry
+   gcloud builds submit --tag "<REGION>-docker.pkg.dev/<PROJECT_ID>/data-eng/retail-etl:latest" .
+   ```
+
+2. **Ejecución nativa en GCP (Cloud Run Job + Cloud SQL for PostgreSQL):**
+
+   Cuando se monta Cloud SQL mediante Auth Proxy (`--set-cloudsql-instances`), el socket Unix queda en `/cloudsql/<PROJECT_ID>:<REGION>:<INSTANCE>` (túnel mTLS gestionado por GCP). `DatabaseConfig` (`src/retail_etl/config.py`) detecta automáticamente `POSTGRES_HOST=/cloudsql/...` y evita el fallo de `sslmode=require` sobre sockets Unix:
+
+   ```bash
+   gcloud run jobs deploy retail-etl-job \
+     --image="<REGION>-docker.pkg.dev/<PROJECT_ID>/data-eng/retail-etl:latest" \
+     --region="<REGION>" \
+     --service-account="sa-retail-etl@<PROJECT_ID>.iam.gserviceaccount.com" \
+     --set-cloudsql-instances="<PROJECT_ID>:<REGION>:<INSTANCE>" \
+     --set-env-vars="POSTGRES_HOST=/cloudsql/<PROJECT_ID>:<REGION>:<INSTANCE>,POSTGRES_DB=retail_db,POSTGRES_USER=retail_etl_user" \
+     --set-secrets="POSTGRES_PASSWORD=retail-etl-pg-password:latest"
+
+   gcloud run jobs execute retail-etl-job --region="<REGION>"
+   ```
+
+   *(Opcional: si conectás por IP pública/privada sin Auth Proxy, usá `POSTGRES_SSLMODE=verify-ca` + `POSTGRES_SSLROOTCERT=/ruta/a/server-ca.pem` y almacená los CSVs crudos en `gs://<BUCKET>/retail-etl/raw/` con `gcloud storage cp data/raw/*.csv gs://<BUCKET>/retail-etl/raw/`.)*
+
+3. **Inicialización manual del esquema y verificación analítica (CLI / contenedor local hacia cualquier nube):**
 
    ```powershell
+   # Opcional: retail-etl también aplica sql/01_schema.sql de forma idempotente
+   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/01_schema.sql
+
+   # Ejecutar todos los CSV en data/raw/ o un archivo puntual con UPSERT idempotente
+   retail-etl
+   retail-etl --input data/raw/sales_2025_02.csv
+
+   # Contenedor endurecido no-root (Containerfile)
+   podman build -t retail-etl:latest -f Containerfile .
+   podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-etl:latest
+
+   # Verificar auditoría (retail.etl_runs) y métricas
    psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_db user=retail_etl_user sslmode=require" -f sql/02_analytics_queries.sql
    ```
 
