@@ -62,6 +62,24 @@ flowchart LR
 - **A03 (`CWE-20`, `CWE-1236`):** strict Unity Catalog identifier regexes and leading-space-aware CSV Formula Injection sanitization.
 - **A04 / A05 (`CWE-400`, `CWE-250`):** `MAX_INPUT_FILE_MB` and `MAX_FIELD_LENGTHS` guards; non-root `Containerfile` (`appuser`, UID `10001`).
 
+## Rust Integration & Native Acceleration
+
+- **Current status:** in the cloud, heavy distributed compute is delegated natively to **Databricks Photon (C++ vectorized native engine) / Apache Spark JVM** (`notebooks/`). Locally, Delta Lake ACID table operations run on **`deltalake` (`delta-rs`, built on Rust + Apache Arrow)**, while security helpers in `src/lakehouse/security.py` (`hash_pii_email`, `sanitize_csv_value`) run in **pure Python** and **do not currently import `portfolio_fast_core`**.
+- **Optional local quarantine & PII acceleration:** if scaling high-volume local batches in `src/lakehouse/silver.py` and you want native batch `CWE-1236` sanitization (`sanitize_csv_batch`) or `SHA-256` PII hashing (`hash_pii_batch`), you can build and install the shared **`portfolio_fast_core`** crate ([rust_core/README.md](../../../rust_core/README.md)) while maintaining an automatic zero-dependency pure-Python fallback:
+
+```powershell
+# 1. Build the shared Rust crate in release mode (from 06-databricks-lakehouse root)
+cargo build --release --manifest-path ../../../rust_core/Cargo.toml
+
+# 2. Copy the compiled library (Windows .dll; see rust_core/README.md for Linux .so / macOS .dylib)
+Copy-Item ../../../rust_core/target/release/portfolio_fast_core.dll ../../../rust_core/python/portfolio_fast_core/portfolio_fast_core.dll -Force
+
+# 3. Install into the project virtual environment
+pip install --no-deps --no-build-isolation ../../../rust_core
+```
+
+See [rust_core/README.md](../../../rust_core/README.md) for Linux/macOS build commands and `cargo test` instructions.
+
 ## Setup & Execution (Real Local Delta Lake)
 
 ```powershell
@@ -84,59 +102,176 @@ lakehouse-etl --batch-file data/landing/retail_orders_batch_2.csv --optimize --j
 pytest -v
 ```
 
-## Cloud Deployment & Data Loading (Azure Databricks, AWS Databricks & GCP Databricks + Unity Catalog)
+## Cloud Deployment & Data Loading (Multi-Cloud: AWS, Microsoft Azure & GCP + Databricks Unity Catalog)
 
-The bundle [databricks.yml](databricks.yml) supports all 3 clouds natively via **Unity Catalog Shared Access Mode (`USER_ISOLATION`)**, portable **Unity Catalog Volumes** (`/Volumes/<catalog>/bronze/landing`), and cloud-specific targets (`dev-azure`, `dev-aws`, `dev-gcp`, `prod-azure`, `prod-aws`, `prod-gcp`) with zero hardcoded URLs or secrets.
+> **Native vs. Portable Coverage:** This project **natively** supports all 3 clouds in [databricks.yml](databricks.yml) via **Databricks Asset Bundles (DAB)** using **Unity Catalog Shared Access Mode (`USER_ISOLATION`)**, portable **Unity Catalog Volumes** (`/Volumes/<catalog>/bronze/landing`), and dedicated targets (`dev-aws`/`prod-aws`, `dev-azure`/`prod-azure`, `dev-gcp`/`prod-gcp`). The PySpark notebooks (`notebooks/01_bronze_ingestion.py`, `notebooks/02_silver_cleaning.py`, `notebooks/03_gold_aggregations.py`) and governance SQL (`sql/01_unity_catalog_governance.sql`, `sql/02_gold_analytics_queries.sql`) are 100% cloud-portable with zero hardcoded URLs or secrets.
 
-1. **Initialize Unity Catalog (catalog, schemas, Volumes, base Delta tables, `SET MASK`, and RBAC):**
-   Run `lakehouse-etl --validate-governance` locally first, then execute `sql/01_unity_catalog_governance.sql` on a **Databricks SQL Warehouse** (if your metastore requires catalog-level storage, add `MANAGED LOCATION` to `CREATE CATALOG` using `abfss://` on Azure, `s3://` on AWS, or `gs://` on GCP).
+### Multi-Cloud Service Mapping Table
 
-2. **Authenticate the Databricks CLI via OAuth for your target cloud (no static `dapi...` PATs):**
+| Layer / Capability | Amazon Web Services (AWS) | Microsoft Azure | Google Cloud Platform (GCP) |
+| :--- | :--- | :--- | :--- |
+| **Storage / Lakehouse** | Amazon S3 (`s3://<BUCKET>/...`) + Unity Catalog Volumes / External Locations (Delta Lake) | Azure Data Lake Storage Gen2 (`abfss://<CONTAINER>@<STORAGE_ACCOUNT>.dfs.core.windows.net/...`) + UC Volumes | Google Cloud Storage (`gs://<BUCKET>/...`) + Unity Catalog Volumes / External Locations |
+| **Compute & Orchestration** | **AWS Databricks** (`dev-aws`/`prod-aws`, `m5d.large`, `aws_attributes`) · Native alternative: AWS Glue / EMR Serverless | **Azure Databricks** (`dev-azure`/`prod-azure`, `Standard_DS3_v2`, `azure_attributes`) · Native alternative: Microsoft Fabric / Synapse Spark | **GCP Databricks** (`dev-gcp`/`prod-gcp`, `n2-standard-4`, `gcp_attributes`) · Native alternative: Dataproc Serverless |
+| **Warehouse / SQL Serving** | Databricks SQL Warehouse · Alternative: Amazon Athena / Redshift Spectrum (Delta tables) | Databricks SQL Warehouse · Alternative: Synapse Serverless SQL / Fabric SQL Analytics Endpoint | Databricks SQL Warehouse · Alternative: BigLake / BigQuery External Tables over Delta |
+| **Secrets & IAM Auth** | IAM Role / Instance Profile + Databricks OAuth U2M/M2M (`databricks auth login`) + AWS Secrets Manager | Microsoft Entra ID Managed Identity / Access Connector for Azure Databricks + Azure Key Vault | GCP Service Account + Workload Identity Federation + GCP Secret Manager |
+| **Monitoring & Observability** | Databricks System Tables + Amazon CloudWatch Logs / Metrics | Databricks System Tables + Azure Monitor / Log Analytics | Databricks System Tables + Google Cloud Logging / Cloud Monitoring |
+
+**Common Prerequisite (all 3 clouds):**
+
+1. Validate governance artifacts locally before deploying (`sql/01_unity_catalog_governance.sql` + `databricks.yml`):
 
    ```powershell
-   # Azure Databricks:
-   databricks auth login --host "https://adb-<workspace-id>.<rand>.azuredatabricks.net"
-   # AWS Databricks:
-   databricks auth login --host "https://<deployment>.cloud.databricks.com"
-   # GCP Databricks:
-   databricks auth login --host "https://<deployment>.gcp.databricks.com"
+   lakehouse-etl --validate-governance
    ```
 
-3. **Upload landing CSV batches (portable Unity Catalog Volume approach — identical on Azure, AWS, and GCP):**
+2. Run `sql/01_unity_catalog_governance.sql` on a **Databricks SQL Warehouse** to initialize the catalog (`retail_lakehouse_dev` / `retail_lakehouse_prod`), schemas (`bronze`, `silver`, `gold`), managed Volumes, `SET MASK` functions, and RBAC grants. *(If your metastore requires catalog-level storage, add `MANAGED LOCATION` to `CREATE CATALOG` using `s3://<BUCKET>/uc`, `abfss://...`, or `gs://<BUCKET>/uc`.)*
+3. In production, execute `medallion_retail_job` as a Service Principal in `etl_service_principals` so `notebooks/02_silver_cleaning.py` hashes unmasked Bronze emails with `SHA-256`.
+
+---
+
+### AWS Integration
+
+**Built-in repo support:** `dev-aws` / `prod-aws` targets in `databricks.yml` (`m5d.large`, `aws_attributes.availability: ON_DEMAND`) + Databricks OAuth + Amazon S3 External Location (`s3://`) or UC Volume.
+
+1. **Authenticate via IAM / SSO & Databricks CLI OAuth (no static `AKIA...` keys or `dapi...` PATs):**
 
    ```powershell
+   aws sso login --profile <AWS_PROFILE>
+   aws sts get-caller-identity --profile <AWS_PROFILE>
+   databricks auth login --host "https://<DEPLOYMENT>.cloud.databricks.com"
+   ```
+
+2. **Provision a private SSE-S3 encrypted bucket and upload `data/landing/*.csv`:**
+
+   ```powershell
+   aws s3 mb "s3://<BUCKET>" --region <AWS_REGION>
+   aws s3api put-public-access-block --bucket "<BUCKET>" `
+     --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+
+   # Portable option (recommended): Unity Catalog Volume
    databricks fs cp data/landing/retail_orders_batch_1.csv dbfs:/Volumes/retail_lakehouse_dev/bronze/landing/retail_orders_batch_1.csv --overwrite
    databricks fs cp data/landing/retail_orders_batch_2.csv dbfs:/Volumes/retail_lakehouse_dev/bronze/landing/retail_orders_batch_2.csv --overwrite
+
+   # S3 External Location alternative (Unity Catalog requires s3://, never s3a://)
+   aws s3 cp data/landing/ "s3://<BUCKET>/landing/orders/" --recursive --sse AES256 --region <AWS_REGION>
    ```
 
-   *(Cloud External Location alternative via `--var="landing_path=..."`:*
-   - *Azure ADLS Gen2:* `az storage fs file upload --auth-mode login ...` and `--var="landing_path=abfss://datalake@<storage>.dfs.core.windows.net/landing/orders"`
-   - *AWS S3:* `aws s3 cp data/landing/ s3://<bucket>/landing/orders/ --recursive --sse AES256` and `--var="landing_path=s3://<bucket>/landing/orders"` *(Unity Catalog requires `s3://`, not `s3a://`)*
-   - *GCP GCS:* `gcloud storage cp data/landing/*.csv gs://<bucket>/landing/orders/` and `--var="landing_path=gs://<bucket>/landing/orders"`*)*
-
-4. **Validate, deploy, and run the Medallion workflow on your target cloud:**
+3. **Store optional external secrets in AWS Secrets Manager (referenced via Databricks Secret Scope when needed):**
 
    ```powershell
-   # Azure Databricks (Standard_DS3_v2 + azure_attributes)
-   databricks bundle validate -t dev-azure
-   databricks bundle deploy -t dev-azure
-   databricks bundle run medallion_retail_job -t dev-azure
+   aws secretsmanager create-secret --name "retail-lakehouse/dev/config" `
+     --secret-string '{"uc_catalog":"retail_lakehouse_dev"}' --region <AWS_REGION>
+   ```
 
-   # AWS Databricks (m5d.large + aws_attributes)
+4. **Validate, deploy, and run the Databricks Asset Bundle on AWS (`dev-aws` / `prod-aws`):**
+
+   ```powershell
    databricks bundle validate -t dev-aws
    databricks bundle deploy -t dev-aws
    databricks bundle run medallion_retail_job -t dev-aws
+   # With explicit S3 External Location:
+   # databricks bundle run medallion_retail_job -t dev-aws --var="landing_path=s3://<BUCKET>/landing/orders"
+   ```
 
-   # GCP Databricks (n2-standard-4 + gcp_attributes)
+5. **Verify Gold marts & Time Travel:** run `sql/02_gold_analytics_queries.sql` in Databricks SQL Warehouse (or expose Delta tables via AWS Glue Data Catalog for Amazon Athena).
+
+---
+
+### Microsoft Azure Integration
+
+**Built-in repo support:** `dev-azure` / `prod-azure` targets in `databricks.yml` (`Standard_DS3_v2`, `azure_attributes.availability: ON_DEMAND_AZURE`) + Entra ID Managed Identity + ADLS Gen2 (`abfss://`) + Azure Key Vault.
+
+1. **Authenticate via Microsoft Entra ID (`az login`) and Databricks CLI OAuth:**
+
+   ```powershell
+   az login
+   az account set --subscription "<SUBSCRIPTION_ID>"
+   databricks auth login --host "https://adb-<WORKSPACE_ID>.<RAND>.azuredatabricks.net"
+   ```
+
+2. **Provision ADLS Gen2 (hierarchical namespace enabled, public access blocked) and upload `data/landing/*.csv`:**
+
+   ```powershell
+   az storage account create --name "<STORAGE_ACCOUNT>" --resource-group "<RG>" --location "<AZURE_LOCATION>" `
+     --sku Standard_LRS --kind StorageV2 --hns true --allow-blob-public-access false
+   az storage fs create --name "datalake" --account-name "<STORAGE_ACCOUNT>" --auth-mode login
+
+   # Portable option (recommended): Unity Catalog Volume
+   databricks fs cp data/landing/retail_orders_batch_1.csv dbfs:/Volumes/retail_lakehouse_dev/bronze/landing/retail_orders_batch_1.csv --overwrite
+   databricks fs cp data/landing/retail_orders_batch_2.csv dbfs:/Volumes/retail_lakehouse_dev/bronze/landing/retail_orders_batch_2.csv --overwrite
+
+   # ADLS Gen2 External Location alternative (with Access Connector Managed Identity granted Storage Blob Data Contributor)
+   az storage fs file upload --account-name "<STORAGE_ACCOUNT>" --file-system "datalake" `
+     --source "data/landing/retail_orders_batch_1.csv" --path "landing/orders/retail_orders_batch_1.csv" --auth-mode login --overwrite
+   az storage fs file upload --account-name "<STORAGE_ACCOUNT>" --file-system "datalake" `
+     --source "data/landing/retail_orders_batch_2.csv" --path "landing/orders/retail_orders_batch_2.csv" --auth-mode login --overwrite
+   ```
+
+3. **Manage secrets in Azure Key Vault (backing Azure Databricks Secret Scopes with RBAC):**
+
+   ```powershell
+   az keyvault create --name "<KEYVAULT_NAME>" --resource-group "<RG>" --location "<AZURE_LOCATION>" --enable-rbac-authorization true
+   ```
+
+4. **Validate, deploy, and run the Medallion job on Azure Databricks (`dev-azure` / `prod-azure`):**
+
+   ```powershell
+   databricks bundle validate -t dev-azure
+   databricks bundle deploy -t dev-azure
+   databricks bundle run medallion_retail_job -t dev-azure
+   # With explicit ADLS Gen2 External Location:
+   # databricks bundle run medallion_retail_job -t dev-azure --var="landing_path=abfss://datalake@<STORAGE_ACCOUNT>.dfs.core.windows.net/landing/orders"
+   ```
+
+5. **Verification & BI consumption:** run `sql/02_gold_analytics_queries.sql` in Databricks SQL Warehouse and connect **Power BI** via `bi_service_principal` (read-only access to PII-free `gold`). *(Portable non-Databricks equivalent: run `notebooks/01_bronze_ingestion.py`–`03_gold_aggregations.py` in **Microsoft Fabric Spark / Synapse** over OneLake/ADLS Gen2.)*
+
+---
+
+### Google Cloud Platform (GCP) Integration
+
+**Built-in repo support:** `dev-gcp` / `prod-gcp` targets in `databricks.yml` (`n2-standard-4`, `gcp_attributes.availability: ON_DEMAND_GCP`) + ADC / Workload Identity Federation + Cloud Storage (`gs://`).
+
+1. **Authenticate via Google Cloud ADC / Workload Identity and Databricks CLI OAuth:**
+
+   ```powershell
+   gcloud auth login
+   gcloud auth application-default login
+   gcloud config set project "<PROJECT_ID>"
+   databricks auth login --host "https://<DEPLOYMENT>.gcp.databricks.com"
+   ```
+
+2. **Provision a private GCS bucket (UBLA + PAP) and upload `data/landing/*.csv`:**
+
+   ```powershell
+   gcloud storage buckets create "gs://<BUCKET>" --project="<PROJECT_ID>" --location="<GCP_REGION>" `
+     --uniform-bucket-level-access --public-access-prevention
+
+   # Portable option (recommended): Unity Catalog Volume
+   databricks fs cp data/landing/retail_orders_batch_1.csv dbfs:/Volumes/retail_lakehouse_dev/bronze/landing/retail_orders_batch_1.csv --overwrite
+   databricks fs cp data/landing/retail_orders_batch_2.csv dbfs:/Volumes/retail_lakehouse_dev/bronze/landing/retail_orders_batch_2.csv --overwrite
+
+   # GCS External Location alternative
+   gcloud storage cp data/landing/*.csv "gs://<BUCKET>/landing/orders/"
+   ```
+
+3. **Store configuration/secrets in GCP Secret Manager (least-privilege Service Account access):**
+
+   ```powershell
+   gcloud services enable secretmanager.googleapis.com --project="<PROJECT_ID>"
+   printf "retail_lakehouse_dev" | gcloud secrets create lakehouse-uc-catalog --data-file=- --project="<PROJECT_ID>"
+   ```
+
+4. **Validate, deploy, and run the Medallion job on GCP Databricks (`dev-gcp` / `prod-gcp`):**
+
+   ```powershell
    databricks bundle validate -t dev-gcp
    databricks bundle deploy -t dev-gcp
    databricks bundle run medallion_retail_job -t dev-gcp
+   # With explicit GCS External Location:
+   # databricks bundle run medallion_retail_job -t dev-gcp --var="landing_path=gs://<BUCKET>/landing/orders"
    ```
 
-   *(For production, target `-t prod-azure`, `-t prod-aws`, or `-t prod-gcp`; run the Job as a Service Principal in `etl_service_principals` so `02_silver_cleaning.py` hashes unmasked Bronze emails.)*
-
-5. **Query Gold marts (`daily_sales_summary` & `category_performance`) and Time Travel:**
-   Run `sql/02_gold_analytics_queries.sql` in Databricks SQL Warehouse to inspect `DESCRIBE HISTORY`, `VERSION AS OF 0`, daily KPIs, and category performance.
+5. **Verification & analytics serving:** run `sql/02_gold_analytics_queries.sql` in Databricks SQL Warehouse (`DESCRIBE HISTORY`, `VERSION AS OF 0`, daily KPIs, and category performance). *(Portable native GCP alternative without Databricks: execute Delta transformations on **Dataproc Serverless** and expose Gold Delta tables via **BigQuery BigLake**.)*
 
 ## Container Execution (Podman or Docker)
 
