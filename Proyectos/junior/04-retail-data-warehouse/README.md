@@ -105,6 +105,32 @@ flowchart LR
 - **A03 (Injection):** SQL 100% parametrizado y sanitización contra **CSV Formula Injection** (`CWE-1236`) al exportar cuarentena.
 - **A04 / A05 (DoS & Container Security):** límite `MAX_INPUT_FILE_MB`, contenedor no-root (`appuser`, UID `10001`), y PostgreSQL publicado solo en `127.0.0.1` con `no-new-privileges:true`.
 
+## Integración y Aceleración con Rust
+
+Este proyecto integra el crate nativo compartido **`portfolio_fast_core`** ([rust_core/README.md](../../../rust_core/README.md)) —compilado en Rust puro (`cdylib` sin dependencias externas, cargado vía `ctypes`)— para acelerar tanto la pseudonimización `SHA-256` de correos en `dim_customer` como la sanitización `CWE-1236` de cuarentena CSV.
+
+| Módulo consumidor | Funciones Rust (`portfolio_fast_core`) | Uso en el pipeline | Fallback automático |
+| :--- | :--- | :--- | :--- |
+| `src/retail_dw/transform.py` | `hash_pii_email_rs`, `hash_pii_batch` | `hash_pii_email()` (unitario) y `prepare_customers()` (hash `SHA-256` en lote multi-hilo para `dim_customer.email_hash`) | Python puro (`hashlib.sha256` sobre texto normalizado con `strip().lower()`) |
+| `src/retail_dw/transform.py` | `sanitize_csv_value_rs`, `sanitize_csv_batch` | `sanitize_csv_value()` (celda) y `save_quarantine()` (sanitización en lote por columna contra CSV Formula Injection) | Python puro sin dependencias externas (`FORMULA_PREFIXES` + `SAFE_NEGATIVE_NUM_RE`) |
+
+### Compilación e instalación opcional del acelerador nativo
+
+Si el binario nativo `portfolio_fast_core` no está instalado en el entorno, `src/retail_dw/transform.py` activa automáticamente el fallback sin dependencias en Python puro con paridad verificada. Para habilitar la aceleración en Rust:
+
+```powershell
+# 1. Compilar el crate compartido en modo release (desde la raíz de 04-retail-data-warehouse)
+cargo build --release --manifest-path ../../../rust_core/Cargo.toml
+
+# 2. Copiar la biblioteca compilada (Windows .dll; ver rust_core/README.md para Linux .so / macOS .dylib)
+Copy-Item ../../../rust_core/target/release/portfolio_fast_core.dll ../../../rust_core/python/portfolio_fast_core/portfolio_fast_core.dll -Force
+
+# 3. Instalar en el entorno virtual del proyecto
+pip install --no-deps --no-build-isolation ../../../rust_core
+```
+
+Consulta [rust_core/README.md](../../../rust_core/README.md) para instrucciones completas en Linux/macOS y ejecución de `cargo test`.
+
 ## Instalación
 
 ```powershell
@@ -152,48 +178,187 @@ retail-dw --sales-file data/operational/sales_2025_01.csv --sales-file data/oper
    - `Ticket Promedio = AVERAGE(vw_sales_bi[net_amount])`
    - `Margen % = DIVIDE(SUM(vw_sales_bi[margin_amount]), [Ventas Netas], 0)`
 
-## Despliegue y carga en la nube (PostgreSQL administrado + Power BI Service)
+## Despliegue y carga en la nube (Guía Multi-Cloud: AWS, Azure y GCP)
 
-Este Data Warehouse puede desplegarse directamente sobre **AWS RDS for PostgreSQL**, **GCP Cloud SQL** o **Azure Database for PostgreSQL**:
+Este Data Warehouse cuenta con **adaptador nativo PostgreSQL (`DB_BACKEND=postgres`)** en `src/retail_dw/config.py` (con soporte TLS `POSTGRES_SSLMODE`, `POSTGRES_SSLROOTCERT`, `statement_timeout`/`lock_timeout` y detección automática de sockets Unix `/cloudsql/...` en GCP), por lo que el esquema estrella (`sql/01_star_schema_postgres.sql`), las vistas semánticas (`sql/02_bi_views_and_queries.sql`) y el contenedor endurecido (`Containerfile`) se despliegan de forma nativa sobre **AWS RDS**, **Azure Database for PostgreSQL** y **GCP Cloud SQL**.
 
-1. **Configurar `.env` apuntando al PostgreSQL administrado con TLS obligatorio:**
+> **Soporte en el repositorio:**
+> - **Nativo (PostgreSQL + `Containerfile`):** AWS RDS for PostgreSQL, Azure Database for PostgreSQL Flexible Server y GCP Cloud SQL for PostgreSQL (incluyendo Auth Proxy `/cloudsql/...`).
+> - **Integración portable de archivos fuente y BI:** sincronización de CSVs operacionales (`data/operational/*.csv`) desde S3 / ADLS Gen2 / GCS y conexión de **Power BI Service**, **Amazon QuickSight** o **Looker Studio** sobre `dw.vw_sales_bi`.
 
-   ```env
-   DB_BACKEND=postgres
-   POSTGRES_HOST=tu-instancia-dw.region.rds.amazonaws.com
-   POSTGRES_PORT=5432
-   POSTGRES_DB=retail_dw
-   POSTGRES_USER=dw_etl_user
-   POSTGRES_PASSWORD=<secreto-gestionado>
-   POSTGRES_SSLMODE=verify-full
-   POSTGRES_CONNECT_TIMEOUT=15
+### Matriz de equivalencias Multi-Cloud
+
+| Capa del Data Warehouse | AWS | Microsoft Azure | Google Cloud Platform (GCP) |
+| :--- | :--- | :--- | :--- |
+| **Staging CSVs operacionales / Cuarentena** | Amazon S3 (`s3://<BUCKET>/operational/`) | ADLS Gen2 (`datalake/operational/`) | Cloud Storage (`gs://<BUCKET>/operational/`) |
+| **Cómputo y Orquestación Incremental** | Amazon ECS Fargate + EventBridge Scheduler | Azure Container Apps Jobs (Scheduled) | Cloud Run Jobs + Cloud Scheduler |
+| **Motor Data Warehouse (Star Schema)** | Amazon RDS for PostgreSQL (nativo) | Azure Database for PostgreSQL Flexible Server (nativo) | Cloud SQL for PostgreSQL (nativo + Auth Proxy) |
+| **Secretos e Identidad (IAM)** | IAM Task Role / OIDC + AWS Secrets Manager | Entra ID Managed Identity + Azure Key Vault | ADC / Workload Identity Federation + Secret Manager |
+| **Observabilidad y Capa BI** | CloudWatch Logs + `dw.etl_watermarks` + QuickSight / Power BI | Azure Monitor + `dw.etl_watermarks` + Power BI Service | Cloud Logging + `dw.etl_watermarks` + Looker Studio / Power BI |
+
+### Configuración base TLS (común a las 3 nubes)
+
+```env
+DB_BACKEND=postgres
+POSTGRES_HOST=<RDS_OR_AZURE_OR_CLOUDSQL_HOST>
+POSTGRES_PORT=5432
+POSTGRES_DB=retail_dw
+POSTGRES_USER=dw_etl_user
+POSTGRES_PASSWORD=<managed-secret-from-vault>
+POSTGRES_SSLMODE=verify-full
+# Opcional cuando el proveedor requiere CA raíz personalizada:
+# POSTGRES_SSLROOTCERT=/ruta/a/ca-bundle.pem
+POSTGRES_CONNECT_TIMEOUT=15
+OPERATIONAL_DATA_DIR=data/operational
+QUARANTINE_DIR=data/quarantine
+```
+
+---
+
+### Integración en AWS
+
+1. **Autenticación IAM / OIDC, secreto en Secrets Manager y respaldo de CSVs en S3:**
+
+   ```bash
+   aws sts get-caller-identity
+
+   aws secretsmanager create-secret \
+     --name "retail-dw/postgres-password" \
+     --secret-string "<STRONG_DW_PASSWORD>" \
+     --region "<REGION>"
+
+   aws s3 sync data/operational/ "s3://<BUCKET>/retail-dw/operational/" --sse AES256
    ```
 
-2. **Crear el esquema estrella y las vistas semánticas en la base cloud:**
+2. **Publicar `Containerfile` en ECR e inicializar el esquema estrella en Amazon RDS for PostgreSQL:**
 
-   ```powershell
-   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/01_star_schema_postgres.sql
-   psql "host=$env:POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/02_bi_views_and_queries.sql
+   ```bash
+   aws ecr get-login-password --region "<REGION>" | docker login --username AWS --password-stdin "<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com"
+   docker build -t "<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/retail-dw:latest" -f Containerfile .
+   docker push "<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/retail-dw:latest"
+
+   curl -sSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o rds-global-bundle.pem
+   export DB_BACKEND=postgres
+   export POSTGRES_HOST="<RDS_ENDPOINT>"
+   export POSTGRES_PORT=5432
+   export POSTGRES_SSLMODE="verify-full"
+   export POSTGRES_SSLROOTCERT="$PWD/rds-global-bundle.pem"
+   export POSTGRES_PASSWORD="$(aws secretsmanager get-secret-value --secret-id retail-dw/postgres-password --query SecretString --output text --region <REGION>)"
+
+   psql "host=$POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=verify-full sslrootcert=$POSTGRES_SSLROOTCERT" -f sql/01_star_schema_postgres.sql
+   psql "host=$POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=verify-full sslrootcert=$POSTGRES_SSLROOTCERT" -f sql/02_bi_views_and_queries.sql
    ```
 
-3. **Ejecutar cargas incrementales (respetando `dw.etl_watermarks`) hacia la nube:**
+3. **Ejecutar cargas incrementales (respetando `dw.etl_watermarks`) y orquestar en ECS Fargate:**
 
-   ```powershell
-   # Carga inicial de dimensiones + hechos de enero
+   ```bash
    retail-dw --backend postgres --sales-file data/operational/sales_2025_01.csv --show-kpis
+   retail-dw --backend postgres --sales-file data/operational/sales_2025_02.csv --show-kpis
 
-   # Siguiente lote incremental (solo inserta/actualiza registros posteriores al watermark)
+   # Corrida serverless programada en ECS Fargate (conectar QuickSight o Power BI sobre dw.vw_sales_bi)
+   aws ecs run-task \
+     --cluster "<ECS_CLUSTER>" \
+     --launch-type FARGATE \
+     --task-definition retail-dw-incremental-task \
+     --network-configuration "awsvpcConfiguration={subnets=[<SUBNET_ID>],securityGroups=[<SG_ID>],assignPublicIp=DISABLED}" \
+     --region "<REGION>"
+   ```
+
+---
+
+### Integración en Microsoft Azure
+
+1. **Autenticación Entra ID (`az login`), Key Vault, ADLS Gen2 y ACR:**
+
+   ```bash
+   az login
+   az account set --subscription "<SUBSCRIPTION_ID>"
+
+   az keyvault secret set --vault-name "<KEY_VAULT>" --name "retail-dw-pg-password" --value "<STRONG_DW_PASSWORD>"
+   az acr build --registry "<ACR_NAME>" --image retail-dw:latest --file Containerfile .
+
+   az storage fs directory upload \
+     --account-name "<STORAGE_ACCOUNT>" \
+     --file-system datalake \
+     --source "data/operational" \
+     --destination-path "retail-dw/operational" \
+     --auth-mode login
+   ```
+
+2. **Inicializar esquema estrella y ejecutar carga incremental contra Azure Database for PostgreSQL:**
+
+   ```bash
+   export DB_BACKEND=postgres
+   export POSTGRES_HOST="<PG_SERVER>.postgres.database.azure.com"
+   export POSTGRES_PORT=5432
+   export POSTGRES_SSLMODE="require"
+   export POSTGRES_PASSWORD="$(az keyvault secret show --vault-name <KEY_VAULT> --name retail-dw-pg-password --query value -o tsv)"
+
+   psql "host=$POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/01_star_schema_postgres.sql
+   psql "host=$POSTGRES_HOST port=5432 dbname=retail_dw user=dw_etl_user sslmode=require" -f sql/02_bi_views_and_queries.sql
+   retail-dw --backend postgres --sales-file data/operational/sales_2025_01.csv --show-kpis
    retail-dw --backend postgres --sales-file data/operational/sales_2025_02.csv --show-kpis
    ```
 
-   También puede ejecutarse en contenedor no-root (`Containerfile`) desde Cloud Run Jobs, AWS ECS o Azure Container Apps:
+3. **Programar Azure Container Apps Job y publicar en Power BI Service:**
+
+   ```bash
+   az containerapp job create \
+     --name retail-dw-job \
+     --resource-group "<RESOURCE_GROUP>" \
+     --environment "<ACA_ENV>" \
+     --trigger-type Schedule \
+     --cron-expression "0 4 * * *" \
+     --image "<ACR_NAME>.azurecr.io/retail-dw:latest" \
+     --system-assigned \
+     --secrets "pg-pass=keyvaultref:https://<KEY_VAULT>.vault.azure.net/secrets/retail-dw-pg-password,identityref:system" \
+     --env-vars "DB_BACKEND=postgres" "POSTGRES_HOST=<PG_SERVER>.postgres.database.azure.com" "POSTGRES_PORT=5432" "POSTGRES_DB=retail_dw" "POSTGRES_USER=dw_etl_user" "POSTGRES_SSLMODE=require" "POSTGRES_PASSWORD=secretref:pg-pass" \
+     --args "--backend" "postgres" "--show-kpis"
+   ```
+
+   Conectar **Power BI Service** contra `dw.vw_sales_bi` con TLS habilitado y programar *Scheduled Refresh* tras cada ejecución incremental.
+
+---
+
+### Integración en Google Cloud Platform (GCP)
+
+1. **Autenticación ADC, Secret Manager, GCS y Artifact Registry:**
+
+   ```bash
+   gcloud auth login
+   gcloud auth application-default login
+   gcloud config set project "<PROJECT_ID>"
+
+   printf '%s' "<STRONG_DW_PASSWORD>" | gcloud secrets create retail-dw-pg-password --data-file=-
+   gcloud storage cp data/operational/*.csv "gs://<BUCKET>/retail-dw/operational/"
+   gcloud builds submit --tag "<REGION>-docker.pkg.dev/<PROJECT_ID>/data-eng/retail-dw:latest" .
+   ```
+
+2. **Ejecución nativa en Cloud Run Job + Cloud SQL for PostgreSQL:**
+
+   `PostgresConfig` (`src/retail_dw/config.py`) detecta automáticamente el socket Unix `/cloudsql/<PROJECT_ID>:<REGION>:<INSTANCE>` montado por Cloud SQL Auth Proxy (túnel mTLS gestionado por GCP):
+
+   ```bash
+   gcloud run jobs deploy retail-dw-job \
+     --image="<REGION>-docker.pkg.dev/<PROJECT_ID>/data-eng/retail-dw:latest" \
+     --region="<REGION>" \
+     --service-account="sa-retail-dw@<PROJECT_ID>.iam.gserviceaccount.com" \
+     --set-cloudsql-instances="<PROJECT_ID>:<REGION>:<INSTANCE>" \
+     --set-env-vars="DB_BACKEND=postgres,POSTGRES_HOST=/cloudsql/<PROJECT_ID>:<REGION>:<INSTANCE>,POSTGRES_PORT=5432,POSTGRES_DB=retail_dw,POSTGRES_USER=dw_etl_user" \
+     --set-secrets="POSTGRES_PASSWORD=retail-dw-pg-password:latest" \
+     --args="--backend,postgres,--show-kpis"
+
+   gcloud run jobs execute retail-dw-job --region="<REGION>"
+   ```
+
+3. **Ejecución directa con contenedor endurecido (`Containerfile`) y conexión BI:**
 
    ```powershell
    podman build -t retail-dw:latest -f Containerfile .
    podman run --rm --env-file .env -v "${PWD}/data:/app/data" retail-dw:latest --backend postgres --show-kpis
    ```
 
-4. **Publicar en Power BI Service:** conectar contra `dw.vw_sales_bi` con TLS habilitado y programar actualizaciones automáticas (*Scheduled Refresh*) sincronizadas con la corrida incremental.
+   Conectar **Looker Studio** o **Power BI Service** sobre `dw.vw_sales_bi` con TLS habilitado.
 
 ## Pruebas (funcionales + OWASP)
 
