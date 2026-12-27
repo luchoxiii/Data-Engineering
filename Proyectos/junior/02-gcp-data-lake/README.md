@@ -96,6 +96,31 @@ Las columnas `category`, `order_year` y `order_month` se codifican únicamente e
 - **A03 — Inyección (`CWE-20`, `CWE-78`, `CWE-1236`):** validación regex estricta en identificadores GCP/BigQuery y parámetros `[ValidatePattern]` en scripts `.ps1`/`.sh`; sanitización anti-CSV Formula Injection (espacios/saltos Unicode y `-inf`) en cuarentena.
 - **A04 / A05 — Anti-DoS y Contenedores (`CWE-400`, `CWE-250`):** límite `MAX_INPUT_FILE_MB` tanto en ingesta como en transformación Parquet; `Containerfile` no-root (`USER appuser`, UID `10001`).
 
+## Integración y Aceleración con Rust
+
+Este proyecto integra el crate compartido **`portfolio_fast_core`** ([rust_core/README.md](../../../rust_core/README.md)) —una biblioteca nativa en Rust puro (`cdylib` vía `ctypes`, cero dependencias externas)— para acelerar la sanitización OWASP `CWE-1236` al exportar registros rechazados a cuarentena CSV.
+
+| Módulo consumidor | Funciones Rust (`portfolio_fast_core`) | Uso en el pipeline | Fallback automático |
+| :--- | :--- | :--- | :--- |
+| `src/gcp_data_lake/transform_parquet.py` | `sanitize_csv_value_rs`, `sanitize_csv_batch` | `sanitize_csv_value()` (valor individual) y `save_quarantine()` (sanitización en lote por columna preservando números negativos puros) | Python puro sin dependencias externas (`FORMULA_PREFIXES` + `SAFE_NEGATIVE_NUM_RE`) cuando el binario nativo no está instalado |
+
+### Compilación e instalación opcional del acelerador nativo
+
+Si `portfolio_fast_core` no está instalado en el entorno (por ejemplo, en contenedores Linux mínimos), `src/gcp_data_lake/transform_parquet.py` usa automáticamente el fallback en Python puro con total paridad funcional. Para activar la aceleración nativa en Rust:
+
+```powershell
+# 1. Compilar el crate compartido en modo release (desde la raíz de 02-gcp-data-lake)
+cargo build --release --manifest-path ../../../rust_core/Cargo.toml
+
+# 2. Copiar la biblioteca compilada (Windows .dll; ver rust_core/README.md para Linux .so / macOS .dylib)
+Copy-Item ../../../rust_core/target/release/portfolio_fast_core.dll ../../../rust_core/python/portfolio_fast_core/portfolio_fast_core.dll -Force
+
+# 3. Instalar en el entorno virtual del proyecto
+pip install --no-deps --no-build-isolation ../../../rust_core
+```
+
+Consulta [rust_core/README.md](../../../rust_core/README.md) para instrucciones completas en Linux/macOS y `cargo test`.
+
 ## Instalación
 
 ```powershell
@@ -116,55 +141,171 @@ gcp-datalake
 
 Esto ingesta `data/source/orders_2025_01.csv` y `data/source/orders_2025_02.json` en `data/lake/raw/`, genera los archivos Parquet particionados en `data/lake/processed/` y exporta las filas inválidas a `data/quarantine/`.
 
-## Despliegue y carga en la nube (Google Cloud Platform: GCS + BigQuery)
+## Despliegue y carga en la nube (Guía Multi-Cloud: GCP Nativo, AWS y Azure)
+
+> **Soporte en el repositorio:**
+> - **Integración nativa en GCP:** el repositorio incluye adaptador nativo `STORAGE_MODE=gcs`, scripts de aprovisionamiento (`scripts/setup_gcp.ps1`, `scripts/setup_gcp.sh`, `scripts/cleanup_gcp.ps1`) y DDLs de BigQuery (`sql/01_bigquery_tables.sql`, `sql/02_analytics_queries.sql`).
+> - **Integración portable en AWS y Microsoft Azure:** el mismo pipeline (`gcp-datalake --storage-mode local` y `Containerfile`) genera archivos Parquet Snappy particionados al estilo Hive (`data/lake/processed/orders/category=.../order_year=.../order_month=.../`) que se publican y consultan sin reescribir lógica mediante **Amazon S3 + AWS Glue + Amazon Athena** o **ADLS Gen2 + Azure Synapse Serverless SQL / Microsoft Fabric**.
+
+### Matriz de equivalencias Multi-Cloud
+
+| Capa del Data Lake | Google Cloud Platform (Nativo) | AWS (Portable) | Microsoft Azure (Portable) |
+| :--- | :--- | :--- | :--- |
+| **Object Storage (`raw/` + `processed/`)** | Cloud Storage (`gs://<BUCKET>/`) | Amazon S3 (`s3://<BUCKET>/`) | ADLS Gen2 (`abfss://datalake@<STORAGE_ACCOUNT>.dfs.core.windows.net/`) |
+| **Cómputo y Orquestación** | Cloud Run Jobs + Cloud Scheduler (`gcp-datalake --storage-mode gcs`) | ECS Fargate / AWS Glue Python Shell + EventBridge | Azure Container Apps Jobs / ADF + `Containerfile` |
+| **Catálogo y Motor Analítico** | BigQuery (`orders_external` + `orders_processed`) | AWS Glue Data Catalog + Amazon Athena | Azure Synapse Serverless SQL (`OPENROWSET`) / Fabric |
+| **Secretos e Identidad (IAM)** | ADC / Workload Identity Federation / Service Account | IAM Role / OIDC + AWS Secrets Manager | Entra ID Managed Identity (`--auth-mode login`) + Key Vault |
+| **Observabilidad y Costos** | Cloud Logging + `INFORMATION_SCHEMA.JOBS` | CloudWatch Logs + Athena Query History / Cost Explorer | Azure Monitor + Synapse SQL Request History |
+
+---
+
+### Integración en Google Cloud Platform (GCP) *(Nativo en el repositorio)*
 
 1. **Aprovisionar recursos en GCP** (bucket Cloud Storage con prevención de acceso público, dataset de BigQuery y Service Account de privilegios mínimos):
 
    ```powershell
    gcloud auth login
-   .\scripts\setup_gcp.ps1 -ProjectId "tu-proyecto-gcp" -BucketName "tu-bucket-unico-datalake"
+   .\scripts\setup_gcp.ps1 -ProjectId "<PROJECT_ID>" -BucketName "<BUCKET>"
    ```
 
-   *(En Linux/macOS: `./scripts/setup_gcp.sh tu-proyecto-gcp tu-bucket-unico-datalake`)*
+   *(En Linux/macOS: `./scripts/setup_gcp.sh <PROJECT_ID> <BUCKET>`)*
 
 2. **Autenticarse con Application Default Credentials (ADC)** (evitando exportar archivos JSON de Service Account):
 
    ```powershell
    gcloud auth application-default login
-   gcloud config set project "tu-proyecto-gcp"
+   gcloud config set project "<PROJECT_ID>"
    ```
 
 3. **Configurar `.env` para el entorno cloud:**
 
    ```env
    STORAGE_MODE=gcs
-   GCP_PROJECT_ID=tu-proyecto-gcp
+   GCP_PROJECT_ID=<PROJECT_ID>
    GCP_LOCATION=US
-   GCS_BUCKET_NAME=tu-bucket-unico-datalake
+   GCS_BUCKET_NAME=<BUCKET>
    BQ_DATASET=retail_datalake
+   BQ_TABLE=orders_processed
+   BQ_EXTERNAL_TABLE=orders_external
    ```
 
 4. **Cargar archivos fuente, convertir a Parquet particionado y cargar en BigQuery:**
 
-   El comando `gcp-datalake` sube automáticamente `data/source/*.{csv,json}` a `gs://<GCS_BUCKET_NAME>/raw/orders/ingestion_date=YYYY-MM-DD/`, genera los Parquet Snappy particionados por Hive en `processed/orders/` y actualiza tanto la tabla externa (`orders_external`) como la tabla nativa particionada (`orders_processed`) en BigQuery:
+   El comando `gcp-datalake` sube automáticamente `data/source/*.{csv,json}` a `gs://<BUCKET>/raw/orders/ingestion_date=YYYY-MM-DD/`, genera los Parquet Snappy particionados por Hive en `processed/orders/` y actualiza tanto la tabla externa (`orders_external`) como la tabla nativa particionada (`orders_processed`) en BigQuery:
 
    ```powershell
    gcp-datalake --storage-mode gcs --ingestion-date 2025-02-28
    ```
 
-   *(Opcional: si preferís subir archivos manualmente a la zona `raw/` antes de procesar, podés usar `gcloud storage cp data/source/* gs://tu-bucket-unico-datalake/raw/orders/ingestion_date=2025-02-28/`.)*
+   *(Opcional: subir archivos manualmente a la zona `raw/` con `gcloud storage cp data/source/* gs://<BUCKET>/raw/orders/ingestion_date=2025-02-28/`, o ejecutarlo como **Cloud Run Job** construyendo `Containerfile` con `gcloud builds submit --tag <REGION>-docker.pkg.dev/<PROJECT_ID>/data-eng/gcp-datalake:latest .`.)*
 
 5. **Verificar archivos en Cloud Storage y consultar en BigQuery:**
 
    ```powershell
    # Inspeccionar particiones Hive generadas en GCS
-   gcloud storage ls -r "gs://tu-bucket-unico-datalake/processed/orders/"
+   gcloud storage ls -r "gs://<BUCKET>/processed/orders/"
 
    # Ejecutar consultas analíticas en BigQuery (reemplazando el placeholder de proyecto)
-   (Get-Content sql/02_analytics_queries.sql -Raw).Replace('${GCP_PROJECT_ID}', 'tu-proyecto-gcp') | bq query --use_legacy_sql=false --project_id="tu-proyecto-gcp" --location="US"
+   (Get-Content sql/02_analytics_queries.sql -Raw).Replace('${GCP_PROJECT_ID}', '<PROJECT_ID>') | bq query --use_legacy_sql=false --project_id="<PROJECT_ID>" --location="US"
    ```
 
    *(Si necesitás recrear los DDL manualmente desde BigQuery Console, reemplazá `<PROJECT_ID>` y `<GCS_BUCKET_NAME>` en `sql/01_bigquery_tables.sql`.)*
+
+---
+
+### Integración en AWS *(Patrón portable sobre S3 + Glue + Athena)*
+
+Permite reutilizar el validador PyArrow y el esquema particionado Hive del proyecto sin depender de GCP:
+
+1. **Autenticación IAM / OIDC y creación del bucket S3 endurecido (sin acceso público):**
+
+   ```bash
+   aws sts get-caller-identity
+   aws s3api create-bucket --bucket "<BUCKET>" --region "<REGION>"
+   aws s3api put-public-access-block --bucket "<BUCKET>" \
+     --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   ```
+
+2. **Generar las zonas `raw/` y `processed/` (Parquet Hive) con el CLI/contenedor y sincronizar a S3:**
+
+   ```bash
+   # Ejecutar el pipeline localmente o en ECS Fargate usando Containerfile
+   gcp-datalake --storage-mode local --ingestion-date 2025-02-28
+
+   aws s3 sync data/lake/raw/ "s3://<BUCKET>/raw/" --sse AES256
+   aws s3 sync data/lake/processed/ "s3://<BUCKET>/processed/" --sse AES256
+   aws s3 sync data/quarantine/ "s3://<BUCKET>/quarantine/" --sse AES256
+   ```
+
+3. **Catalogar particiones Hive con AWS Glue y consultar con Amazon Athena:**
+
+   ```bash
+   aws glue create-database --database-input '{"Name":"retail_datalake"}' --region "<REGION>"
+
+   aws glue create-crawler \
+     --name "retail-orders-parquet-crawler" \
+     --role "arn:aws:iam::<ACCOUNT_ID>:role/<GLUE_CRAWLER_ROLE>" \
+     --database-name "retail_datalake" \
+     --targets '{"S3Targets":[{"Path":"s3://<BUCKET>/processed/orders/"}]}' \
+     --region "<REGION>"
+
+   aws glue start-crawler --name "retail-orders-parquet-crawler" --region "<REGION>"
+
+   # Consultar en Amazon Athena aprovechando partition pruning (category, order_year, order_month)
+   aws athena start-query-execution \
+     --query-string "SELECT category, order_year, order_month, ROUND(SUM(total_amount), 2) AS revenue FROM retail_datalake.orders GROUP BY 1, 2, 3 ORDER BY 2, 3, 1" \
+     --query-execution-context Database=retail_datalake \
+     --result-configuration "OutputLocation=s3://<BUCKET>/athena-results/" \
+     --region "<REGION>"
+   ```
+
+---
+
+### Integración en Microsoft Azure *(Patrón portable sobre ADLS Gen2 + Synapse Serverless SQL)*
+
+1. **Autenticación con Entra ID (`az login`) y creación de Storage Account con Hierarchical Namespace (ADLS Gen2):**
+
+   ```bash
+   az login
+   az account set --subscription "<SUBSCRIPTION_ID>"
+
+   az storage account create \
+     --name "<STORAGE_ACCOUNT>" \
+     --resource-group "<RESOURCE_GROUP>" \
+     --location "<REGION>" \
+     --sku Standard_LRS \
+     --kind StorageV2 \
+     --hns true \
+     --min-tls-version TLS1_2 \
+     --allow-blob-public-access false
+
+   az storage fs create --name datalake --account-name "<STORAGE_ACCOUNT>" --auth-mode login
+   ```
+
+2. **Generar zonas Parquet Hive con `gcp-datalake` (o `Containerfile` en Azure Container Apps Jobs) y subir a ADLS Gen2:**
+
+   ```bash
+   gcp-datalake --storage-mode local --ingestion-date 2025-02-28
+
+   az storage fs directory upload --account-name "<STORAGE_ACCOUNT>" --file-system datalake --source "data/lake/raw" --destination-path "raw" --auth-mode login
+   az storage fs directory upload --account-name "<STORAGE_ACCOUNT>" --file-system datalake --source "data/lake/processed" --destination-path "processed" --auth-mode login
+   az storage fs directory upload --account-name "<STORAGE_ACCOUNT>" --file-system datalake --source "data/quarantine" --destination-path "quarantine" --auth-mode login
+   ```
+
+3. **Consultar directamente el Parquet particionado en Azure Synapse Serverless SQL (o Fabric Warehouse):**
+
+   ```sql
+   SELECT
+       r.filepath(1) AS category,
+       CAST(r.filepath(2) AS INT) AS order_year,
+       CAST(r.filepath(3) AS INT) AS order_month,
+       ROUND(SUM(total_amount), 2) AS revenue
+   FROM OPENROWSET(
+       BULK 'https://<STORAGE_ACCOUNT>.dfs.core.windows.net/datalake/processed/orders/category=*/order_year=*/order_month=*/*.parquet',
+       FORMAT = 'PARQUET'
+   ) AS r
+   GROUP BY r.filepath(1), r.filepath(2), r.filepath(3);
+   ```
 
 ## Ejecución en contenedor (Podman o Docker)
 
