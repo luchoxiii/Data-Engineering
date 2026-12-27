@@ -1,1 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
 
+[project]
+name = "portfolio-fast-core"
+version = "0.1.0"
+authors = [
+    { name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" },
+]
+license = { text = "MIT" }
+description = "Wrapper Python (ctypes) para la biblioteca nativa en Rust portfolio_fast_core (SHA-256 PII, CRC32/Salting paralelo y CWE-1236)."
+requires-python = ">=3.10"
+
+[tool.setuptools]
+package-dir = {"" = "python"}
+packages = ["portfolio_fast_core"]
+
+[tool.setuptools.package-data]
+portfolio_fast_core = ["*.dll", "*.so", "*.dylib"]
+
+[project.urls]
+Homepage = "https://github.com/luchoxiii/Data-Engineering"
+Repository = "https://github.com/luchoxiii/Data-Engineering"

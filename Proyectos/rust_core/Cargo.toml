@@ -1,0 +1,20 @@
+[package]
+name = "portfolio_fast_core"
+version = "0.1.0"
+authors = ["Lucho (@luchoxiii) <146376201+luchoxiii@users.noreply.github.com>"]
+license = "MIT"
+repository = "https://github.com/luchoxiii/Data-Engineering"
+edition = "2021"
+description = "Biblioteca nativa en Rust puro (cero dependencias externas) para SHA-256 PII, CRC32/Salting paralelo y sanitización CSV CWE-1236."
+
+[lib]
+name = "portfolio_fast_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

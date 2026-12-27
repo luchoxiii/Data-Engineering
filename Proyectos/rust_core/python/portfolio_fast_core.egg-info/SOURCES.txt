@@ -1,0 +1,8 @@
+README.md
+pyproject.toml
+python/portfolio_fast_core/__init__.py
+python/portfolio_fast_core/portfolio_fast_core.dll
+python/portfolio_fast_core.egg-info/PKG-INFO
+python/portfolio_fast_core.egg-info/SOURCES.txt
+python/portfolio_fast_core.egg-info/dependency_links.txt
+python/portfolio_fast_core.egg-info/top_level.txt
