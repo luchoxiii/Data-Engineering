@@ -24,7 +24,7 @@ BQ_EVENTS_SCHEMA = (
 )
 
 BQ_WINDOWS_SCHEMA = (
-    "window_start_utc:TIMESTAMP,region:STRING,event_count:INT64,"
+    "window_start_utc:TIMESTAMP,region:STRING,currency:STRING,event_count:INT64,"
     "total_amount:FLOAT64,window_emitted_utc:TIMESTAMP"
 )
 
@@ -80,17 +80,18 @@ class ValidateAndRouteDoFn(_DoFnBase):  # type: ignore[misc]
 
 
 class FormatWindowMetricDoFn(_DoFnBase):  # type: ignore[misc]
-    """DoFn de nivel superior (picklable) que formatea ventanas tumbling con timestamp de emisión."""
+    """DoFn de nivel superior (picklable) que formatea deltas de ventanas tumbling por región y moneda."""
 
     def process(
         self,
-        element: tuple[str, tuple[int, float]],
+        element: tuple[tuple[str, str], tuple[int, float]],
         win: Any = (_beam.DoFn.WindowParam if _beam is not None else None),
     ) -> Any:
-        region, (cnt, total_amt) = element
+        (region, currency), (cnt, total_amt) = element
         yield {
             "window_start_utc": win.start.to_utc_datetime().strftime("%Y-%m-%dT%H:%M:%SZ"),
             "region": region,
+            "currency": currency,
             "event_count": int(cnt),
             "total_amount": round(float(total_amt), 2),
             "window_emitted_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -158,17 +159,19 @@ def run_dataflow_streaming_job(
             method=beam.io.WriteToBigQuery.Method.STREAMING_INSERTS,
         )
 
-        # Rama 3: Ventanas Tumbling 60s con Allowed Lateness y late trigger -> BigQuery Window Metrics
+        # Rama 3: Ventanas Tumbling 60s con Allowed Lateness y modo DISCARDING (deltas no acumulativos)
+        # para que WRITE_APPEND en BigQuery sea estrictamente aditivo y nunca duplique totales en late firings.
         _ = (
             routed.valid
             | "TumblingWindow1m"
             >> beam.WindowInto(
                 window.FixedWindows(config.window_size_seconds),
                 trigger=AfterWatermark(late=AfterCount(1)),
-                accumulation_mode=AccumulationMode.ACCUMULATING,
+                accumulation_mode=AccumulationMode.DISCARDING,
                 allowed_lateness=config.allowed_lateness_seconds,
             )
-            | "KeyByRegion" >> beam.Map(lambda ev: (ev["region"], (1, ev["amount"])))
+            | "KeyByRegionCurrency"
+            >> beam.Map(lambda ev: ((ev["region"], ev["currency"]), (1, ev["amount"])))
             | "SumWindow"
             >> beam.CombinePerKey(
                 lambda pairs: (sum(p[0] for p in pairs), sum(p[1] for p in pairs))

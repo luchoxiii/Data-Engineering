@@ -48,10 +48,11 @@ CREATE TABLE IF NOT EXISTS events_processed (
 CREATE TABLE IF NOT EXISTS window_metrics_1m (
     window_start_utc TEXT NOT NULL,
     region TEXT NOT NULL,
+    currency TEXT NOT NULL,
     event_count INTEGER NOT NULL,
     total_amount REAL NOT NULL,
     late_events INTEGER NOT NULL,
-    PRIMARY KEY (window_start_utc, region)
+    PRIMARY KEY (window_start_utc, region, currency)
 );
 
 CREATE TABLE IF NOT EXISTS dlq_events (
@@ -194,7 +195,7 @@ def _consume_to_bigquery(
     consumed = processed_unique = duplicates_skipped = dlq_routed = late_accepted = late_dropped = 0
     seen_event_ids: set[str] = set()
     partition_max_ts: dict[int, datetime] = {}
-    window_agg: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    windows_touched: set[tuple[str, str, str]] = set()
 
     bq_client = bigquery.Client(project=config.gcp.project_id, location=config.gcp.bq_location)
     events_tbl = f"{config.gcp.project_id}.{config.gcp.bq_dataset}.{config.gcp.bq_events_table}"
@@ -209,6 +210,7 @@ def _consume_to_bigquery(
         valid_rows: list[dict[str, Any]] = []
         valid_row_ids: list[str] = []
         dlq_bq_rows: list[dict[str, Any]] = []
+        batch_window_agg: dict[tuple[str, str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
 
         for msg in messages:
             consumed += 1
@@ -279,10 +281,12 @@ def _consume_to_bigquery(
             if is_late:
                 late_accepted += 1
             win_start = _window_start(event.event_ts, config.window_size_seconds)
-            bucket = window_agg[(win_start, event.region)]
+            win_key = (win_start, event.region, event.currency)
+            bucket = batch_window_agg[win_key]
             bucket[0] += 1
             bucket[1] += event.amount
             bucket[2] += is_late
+            windows_touched.add(win_key)
 
             valid_rows.append(
                 {
@@ -310,23 +314,24 @@ def _consume_to_bigquery(
             errs = bq_client.insert_rows_json(dlq_tbl, dlq_bq_rows)
             if errs:
                 logger.warning("Errores parciales insertando DLQ en BigQuery: %s", errs[:3])
+        if batch_window_agg:
+            emitted_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            win_rows = [
+                {
+                    "window_start_utc": w_start,
+                    "region": region,
+                    "currency": currency,
+                    "event_count": int(cnt),
+                    "total_amount": round(amt, 2),
+                    "window_emitted_utc": emitted_utc,
+                }
+                for (w_start, region, currency), (cnt, amt, _late) in batch_window_agg.items()
+            ]
+            errs = bq_client.insert_rows_json(windows_tbl, win_rows)
+            if errs:
+                raise RuntimeError(f"Errores en BigQuery insert_rows_json ({windows_tbl}): {errs[:3]}")
+        # Confirmar offsets/ACKs SOLO después de persistir eventos, DLQ y métricas de ventanas
         broker.commit()
-
-    if window_agg:
-        emitted_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        win_rows = [
-            {
-                "window_start_utc": w_start,
-                "region": region,
-                "event_count": int(cnt),
-                "total_amount": round(amt, 2),
-                "window_emitted_utc": emitted_utc,
-            }
-            for (w_start, region), (cnt, amt, _late) in window_agg.items()
-        ]
-        errs = bq_client.insert_rows_json(windows_tbl, win_rows)
-        if errs:
-            raise RuntimeError(f"Errores en BigQuery insert_rows_json ({windows_tbl}): {errs[:3]}")
 
     if dlq_export_rows:
         _export_dlq_csv(dlq_export_rows, config.quarantine_dir, run_id)
@@ -347,7 +352,7 @@ def _consume_to_bigquery(
         late_events_accepted=late_accepted,
         late_events_dropped=late_dropped,
         retries_executed=0,
-        windows_materialized=len(window_agg),
+        windows_materialized=len(windows_touched),
         alerts_emitted=alerts,
         error_rate_pct=round(error_rate * 100.0, 2),
         throughput_eps=round(consumed / elapsed_sec, 1),
@@ -393,7 +398,7 @@ def consume_and_process_stream(
     retries_executed = 0
 
     partition_max_ts: dict[int, datetime] = {}
-    window_agg: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])  # cnt, amt, late
+    windows_touched: set[tuple[str, str, str]] = set()
 
     with closing(sqlite3.connect(config.local_db_path, timeout=30.0)) as conn:
         conn.execute("PRAGMA journal_mode = WAL;")
@@ -407,6 +412,10 @@ def consume_and_process_stream(
             messages: list[BrokerMessage] = broker.poll(config.active_main_topic, max_messages=batch_size)
             if not messages:
                 break
+
+            batch_window_agg: dict[tuple[str, str, str], list[float]] = defaultdict(
+                lambda: [0.0, 0.0, 0.0]
+            )
 
             for msg in messages:
                 consumed += 1
@@ -562,31 +571,34 @@ def consume_and_process_stream(
                     processed_unique += 1
                     if is_late:
                         late_accepted += 1
-                    bucket = window_agg[(win_start, event.region)]
+                    win_key = (win_start, event.region, event.currency)
+                    bucket = batch_window_agg[win_key]
                     bucket[0] += 1
                     bucket[1] += event.amount
                     bucket[2] += is_late
+                    windows_touched.add(win_key)
                 else:
                     duplicates_skipped += 1
 
                 latencies_ms.append((time.perf_counter_ns() - proc_start_ns) / 1_000_000.0)
 
+            # Materializar métricas de ventanas tumbling (agrupadas por ventana, región y moneda)
+            # en la MISMA transacción atómica que events_processed, ANTES de confirmar al broker.
+            for (w_start, region, currency), (cnt, amt, late_cnt) in batch_window_agg.items():
+                conn.execute(
+                    """
+                    INSERT INTO window_metrics_1m (window_start_utc, region, currency, event_count, total_amount, late_events)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(window_start_utc, region, currency) DO UPDATE SET
+                        event_count = window_metrics_1m.event_count + excluded.event_count,
+                        total_amount = ROUND(window_metrics_1m.total_amount + excluded.total_amount, 2),
+                        late_events = window_metrics_1m.late_events + excluded.late_events
+                    """,
+                    (w_start, region, currency, int(cnt), round(amt, 2), int(late_cnt)),
+                )
+
             conn.commit()
             broker.commit()
-
-        # Materializar métricas de ventanas tumbling de 1 minuto
-        for (w_start, region), (cnt, amt, late_cnt) in window_agg.items():
-            conn.execute(
-                """
-                INSERT INTO window_metrics_1m (window_start_utc, region, event_count, total_amount, late_events)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(window_start_utc, region) DO UPDATE SET
-                    event_count = window_metrics_1m.event_count + excluded.event_count,
-                    total_amount = ROUND(window_metrics_1m.total_amount + excluded.total_amount, 2),
-                    late_events = window_metrics_1m.late_events + excluded.late_events
-                """,
-                (w_start, region, int(cnt), round(amt, 2), int(late_cnt)),
-            )
 
         elapsed_sec = max(time.perf_counter() - t0, 1e-6)
         throughput_eps = round(consumed / elapsed_sec, 1)
@@ -669,7 +681,7 @@ def consume_and_process_stream(
         late_events_accepted=late_accepted,
         late_events_dropped=late_dropped,
         retries_executed=retries_executed,
-        windows_materialized=len(window_agg),
+        windows_materialized=len(windows_touched),
         alerts_emitted=alerts,
         error_rate_pct=round(error_rate * 100.0, 2),
         throughput_eps=throughput_eps,

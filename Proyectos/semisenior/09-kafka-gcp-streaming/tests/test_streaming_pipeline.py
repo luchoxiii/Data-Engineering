@@ -559,3 +559,127 @@ def test_kafka_rebalance_backpressure_post_commit_sasl_and_late_duplicate(
     assert rep.dlq_routed == 0
     assert commit_calls["n"] == 1
     assert consume_calls["n"] >= 2
+
+
+def test_pubsub_defers_ack_until_commit_windows_segregated_by_currency_and_committed_before_broker_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+    from streaming_pipeline.security import dumps_json_bytes
+
+    acked: list[list[str]] = []
+
+    class _FakePublisher:
+        def topic_path(self, project: str, topic: str) -> str:
+            return f"projects/{project}/topics/{topic}"
+
+        def publish(self, topic_path: str, data: bytes, **attrs):
+            return types.SimpleNamespace(result=lambda timeout=10.0: "m")
+
+    class _FakeSubscriber:
+        def __init__(self) -> None:
+            self._pulled = False
+
+        def subscription_path(self, project: str, sub: str) -> str:
+            return f"projects/{project}/subscriptions/{sub}"
+
+        def pull(self, request: dict, timeout: float = 10.0):
+            if self._pulled:
+                return types.SimpleNamespace(received_messages=[])
+            self._pulled = True
+            ev_usd = dumps_json_bytes(
+                {
+                    "event_id": "EVT-CUR-USD",
+                    "event_type": "order_created",
+                    "order_id": "ORD-U",
+                    "customer_id": "CUST-U",
+                    "store_id": "STR-001",
+                    "region": "LATAM_SOUTH",
+                    "currency": "USD",
+                    "amount": 100.0,
+                    "event_ts": "2025-03-01T12:00:00Z",
+                    "schema_version": "1.0",
+                }
+            )
+            ev_eur = dumps_json_bytes(
+                {
+                    "event_id": "EVT-CUR-EUR",
+                    "event_type": "order_created",
+                    "order_id": "ORD-E",
+                    "customer_id": "CUST-E",
+                    "store_id": "STR-001",
+                    "region": "LATAM_SOUTH",
+                    "currency": "EUR",
+                    "amount": 200.0,
+                    "event_ts": "2025-03-01T12:00:10Z",
+                    "schema_version": "1.0",
+                }
+            )
+            return types.SimpleNamespace(
+                received_messages=[
+                    types.SimpleNamespace(ack_id="ack-usd", message=types.SimpleNamespace(data=ev_usd, attributes={})),
+                    types.SimpleNamespace(ack_id="ack-eur", message=types.SimpleNamespace(data=ev_eur, attributes={})),
+                ]
+            )
+
+        def acknowledge(self, request: dict, timeout: float = 10.0) -> None:
+            acked.append(list(request["ack_ids"]))
+
+        def close(self) -> None:
+            return None
+
+    fake_google = types.ModuleType("google")
+    fake_cloud = types.ModuleType("google.cloud")
+    fake_ps = types.ModuleType("google.cloud.pubsub_v1")
+    fake_ps.PublisherClient = _FakePublisher  # type: ignore[attr-defined]
+    fake_ps.SubscriberClient = _FakeSubscriber  # type: ignore[attr-defined]
+    fake_cloud.pubsub_v1 = fake_ps  # type: ignore[attr-defined]
+    fake_google.cloud = fake_cloud  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.cloud", fake_cloud)
+    monkeypatch.setitem(sys.modules, "google.cloud.pubsub_v1", fake_ps)
+
+    cfg = _make_cfg(tmp_path, broker_mode="pubsub", sink_mode="sqlite")
+    pbroker = build_broker("pubsub", 4, "127.0.0.1:9092", cfg.gcp.project_id)
+
+    # 1. poll() por sí solo NO debe hacer acknowledge antes de procesar
+    msgs = pbroker.poll(cfg.active_main_topic, max_messages=10)
+    assert len(msgs) == 2
+    assert acked == []
+    pbroker.commit()
+    assert acked == [["ack-usd", "ack-eur"]]
+    pbroker.close()
+
+    # 2. En consumer, window_metrics_1m debe persistirse ANTES de broker.commit() y separado por moneda
+    acked.clear()
+    pbroker2 = build_broker("pubsub", 4, "127.0.0.1:9092", cfg.gcp.project_id)
+    windows_at_commit: list[int] = []
+    orig_commit = pbroker2.commit
+
+    def _checked_commit() -> None:
+        with closing(sqlite3.connect(cfg.local_db_path)) as conn:
+            cnt = conn.execute("SELECT COUNT(*) FROM window_metrics_1m").fetchone()[0]
+            windows_at_commit.append(cnt)
+        orig_commit()
+
+    pbroker2.commit = _checked_commit  # type: ignore[method-assign]
+    rep = consume_and_process_stream(pbroker2, cfg)
+    pbroker2.close()
+
+    assert rep.events_processed_unique == 2
+    assert rep.windows_materialized == 2
+    # En el momento del commit del broker, ya estaban persistidas las 2 ventanas (USD y EUR por separado)
+    assert windows_at_commit == [2]
+    assert acked == [["ack-usd", "ack-eur"]]
+
+    with closing(sqlite3.connect(cfg.local_db_path)) as conn:
+        rows = sorted(
+            conn.execute("SELECT region, currency, total_amount FROM window_metrics_1m").fetchall()
+        )
+    assert rows == [("LATAM_SOUTH", "EUR", 200.0), ("LATAM_SOUTH", "USD", 100.0)]
+
+    # 3. Dataflow debe usar AccumulationMode.DISCARDING y clave (region, currency) para evitar doble conteo con WRITE_APPEND
+    df_src = (PROJECT_ROOT / "src" / "streaming_pipeline" / "dataflow_pipeline.py").read_text(encoding="utf-8")
+    assert "AccumulationMode.DISCARDING" in df_src
+    assert '((ev["region"], ev["currency"])' in df_src

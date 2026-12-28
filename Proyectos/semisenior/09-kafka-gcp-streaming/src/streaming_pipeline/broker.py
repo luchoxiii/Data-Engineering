@@ -295,6 +295,7 @@ class PubSubStreamBroker:
         self._publisher = pubsub_v1.PublisherClient()
         self._subscriber = pubsub_v1.SubscriberClient()
         self._published_counts: dict[str, int] = {}
+        self._pending_ack_ids: list[str] = []
         self._sub_path = self._subscriber.subscription_path(project_id, subscription)
 
     def publish(self, topic: str, partition_key: str, payload: bytes) -> BrokerMessage:
@@ -320,10 +321,10 @@ class PubSubStreamBroker:
         received = list(resp.received_messages or [])
         if not received:
             return []
-        ack_ids: list[str] = []
         out: list[BrokerMessage] = []
         for idx, rec in enumerate(received):
-            ack_ids.append(rec.ack_id)
+            # Diferir ACK hasta commit() post-persistencia (semántica at-least-once real sin pérdida)
+            self._pending_ack_ids.append(rec.ack_id)
             attrs = dict(rec.message.attributes or {})
             out.append(
                 BrokerMessage(
@@ -335,17 +336,20 @@ class PubSubStreamBroker:
                     produced_monotonic_ns=time.perf_counter_ns(),
                 )
             )
-        self._subscriber.acknowledge(
-            request={"subscription": self._sub_path, "ack_ids": ack_ids},
-            timeout=self._timeout,
-        )
         return out
 
     def topic_count(self, topic: str) -> int:
         return self._published_counts.get(topic, 0)
 
     def commit(self) -> None:
-        return None
+        if not self._pending_ack_ids:
+            return
+        ack_batch = list(self._pending_ack_ids)
+        self._subscriber.acknowledge(
+            request={"subscription": self._sub_path, "ack_ids": ack_batch},
+            timeout=self._timeout,
+        )
+        self._pending_ack_ids.clear()
 
     def flush(self, timeout_seconds: float = 10.0) -> None:
         return None

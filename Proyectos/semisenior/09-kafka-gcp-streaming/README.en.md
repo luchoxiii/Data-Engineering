@@ -77,49 +77,145 @@ stream-pipeline --events 1500 --partitions 4 --json-summary
 pytest -v
 ```
 
-## Cloud Deployment & Data Loading (Local Kafka + GCP Pub/Sub, Dataflow & BigQuery)
+## Cloud Deployment & Data Loading (Multi-Cloud: Native Kafka + GCP & Portable AWS / Microsoft Azure Equivalents)
 
-### Option A — Local Apache Kafka 3.8.1 KRaft (Podman or Docker)
+> **Native vs. Portable Coverage:** This repository ships **built-in native adapters and scripts** for **Apache Kafka** (`src/streaming_pipeline/broker.py` with `KafkaStreamBroker` + `SASL_SSL`/`SCRAM-SHA-256`, hardened `docker-compose.yml` Kafka 3.8.1 KRaft) and **Google Cloud Platform** (`scripts/setup_gcp_streaming.{ps1,sh}`, `scripts/cleanup_gcp_streaming.ps1`, `src/streaming_pipeline/dataflow_pipeline.py`, `sql/01_bigquery_streaming_schema.sql`, `sql/02_realtime_monitoring_queries.sql`). Because `KafkaStreamBroker` speaks standard Kafka over `SASL_SSL` (configured via `.env.example`) and enforces `schemas/order_event.schema.json`, the same producer/consumer connects directly to **Amazon MSK** and **Azure Event Hubs (Kafka endpoint)**, with portable serverless equivalents on **AWS Kinesis + Managed Flink** and **Azure Event Hubs + Stream Analytics / Fabric Real-Time Intelligence**.
+
+### Multi-Cloud Service Mapping Table
+
+| Layer / Capability | Google Cloud Platform (GCP — **Native**) | Amazon Web Services (AWS — **Native Kafka MSK / Portable**) | Microsoft Azure (**Native Kafka Event Hubs / Portable**) |
+| :--- | :--- | :--- | :--- |
+| **Broker / Event Bus + DLQ** | **Google Cloud Pub/Sub** (`retail-orders-raw`, `retail-orders-dlq`) + self-managed Kafka | **Amazon MSK** (`SASL_SSL` direct via `KafkaStreamBroker`) or **Amazon Kinesis Data Streams** + SQS DLQ | **Azure Event Hubs** (Kafka endpoint on port `9093` via `KafkaStreamBroker`) + Event Hubs DLQ |
+| **Stream Processing** | **Google Cloud Dataflow** (`src/streaming_pipeline/dataflow_pipeline.py` — Apache Beam) | **Amazon Managed Service for Apache Flink** (or Apache Beam / `stream-pipeline --broker kafka` on ECS/EKS) | **Azure Stream Analytics** / **Microsoft Fabric Eventstreams** (or `stream-pipeline --broker kafka` on AKS/Container Apps) |
+| **Analytical Sink / Storage** | **BigQuery Streaming** (`streaming_retail.events_processed`, `window_metrics_1m`, `dlq_events`) + GCS staging | **Amazon Redshift Streaming Ingestion** / S3 Parquet (Data Firehose + Iceberg/Athena) | **Azure Data Explorer (KQL)** / Fabric Eventhouse / Synapse + ADLS Gen2 |
+| **Secrets & IAM Auth** | OAuth / ADC + Service Account `sa-dataflow-streaming` + Pub/Sub Service Agent + Secret Manager | IAM Role / OIDC + MSK SCRAM/IAM Auth + AWS Secrets Manager | Microsoft Entra ID Managed Identity + Azure Key Vault (SASL credentials when required) |
+| **Monitoring & SLA Alerts** | `sql/02_realtime_monitoring_queries.sql` + Cloud Monitoring (Dataflow System Lag / DLQ rate) | Amazon CloudWatch Metrics (Consumer Lag, IteratorAge) + SNS Alerts | Azure Monitor / Application Insights + Action Groups |
+
+### Local Option — Hardened Apache Kafka 3.8.1 KRaft (Podman or Docker)
 
 ```powershell
 podman compose up -d          # or: docker compose up -d
 podman exec streaming_kafka_broker /opt/kafka/bin/kafka-topics.sh `
   --bootstrap-server 127.0.0.1:9092 --create --if-not-exists `
   --topic retail.orders.raw --partitions 4 --replication-factor 1
+podman exec streaming_kafka_broker /opt/kafka/bin/kafka-topics.sh `
+  --bootstrap-server 127.0.0.1:9092 --create --if-not-exists `
+  --topic retail.orders.dlq --partitions 2 --replication-factor 1
 ```
 
-### Option B — Google Cloud Platform (Pub/Sub + Dataflow + BigQuery)
+---
 
-1. **Provision Pub/Sub (topic + DLQ + subscription), private GCS staging bucket, and BigQuery dataset:**
+### Google Cloud Platform (GCP) Integration
+
+**Built-in repo support** (`scripts/setup_gcp_streaming.{ps1,sh}`, `scripts/cleanup_gcp_streaming.ps1`, `src/streaming_pipeline/dataflow_pipeline.py`, `sql/01_bigquery_streaming_schema.sql`, `sql/02_realtime_monitoring_queries.sql`).
+
+1. **Provision Pub/Sub (topic + DLQ + subscription + Pub/Sub Service Agent IAM), private GCS staging bucket, least-privilege Dataflow worker SA (`sa-dataflow-streaming`), and BigQuery dataset:**
 
    ```powershell
    gcloud auth login
-   .\scripts\setup_gcp_streaming.ps1 -ProjectId "your-gcp-project" -StagingBucket "your-dataflow-bucket-09"
+   .\scripts\setup_gcp_streaming.ps1 -ProjectId "<PROJECT_ID>" -StagingBucket "<BUCKET>" -Region "<GCP_REGION>"
    ```
 
-   *(On Linux/macOS: `./scripts/setup_gcp_streaming.sh your-gcp-project your-dataflow-bucket-09 us-central1`)*
+   *(On Linux/macOS: `./scripts/setup_gcp_streaming.sh <PROJECT_ID> <BUCKET> <GCP_REGION>`)*
 
-2. **Authenticate via ADC, create BigQuery streaming tables, and install GCP extras:**
+2. **Authenticate via ADC (or Workload Identity Federation in CI/CD), create BigQuery streaming tables, and install GCP extras:**
 
    ```powershell
    gcloud auth application-default login
-   gcloud config set project "your-gcp-project"
+   gcloud config set project "<PROJECT_ID>"
    pip install -e ".[gcp]"
 
-   (Get-Content sql/01_bigquery_streaming_schema.sql -Raw).Replace("<PROJECT_ID>", "your-gcp-project") |
-     bq query --use_legacy_sql=false --project_id="your-gcp-project"
+   (Get-Content sql/01_bigquery_streaming_schema.sql -Raw).Replace("<PROJECT_ID>", "<PROJECT_ID>") |
+     bq query --use_legacy_sql=false --project_id="<PROJECT_ID>"
    ```
 
-3. **Launch Dataflow streaming job, publish a test event, monitor SLA, and clean up:**
+3. **Launch the Dataflow streaming job (`use_public_ips=False` + `DATAFLOW_WORKER_SA`) and publish a test event to Pub/Sub:**
 
    ```powershell
+   $env:GCP_PROJECT_ID = "<PROJECT_ID>"
+   $env:GCP_REGION = "<GCP_REGION>"
+   $env:GCS_STAGING_BUCKET = "<BUCKET>"
+   $env:DATAFLOW_WORKER_SA = "sa-dataflow-streaming@<PROJECT_ID>.iam.gserviceaccount.com"
+
    python -c "from streaming_pipeline.config import load_config; from streaming_pipeline.dataflow_pipeline import run_dataflow_streaming_job; run_dataflow_streaming_job(load_config(), runner='DataflowRunner')"
 
    gcloud pubsub topics publish retail-orders-raw --message='{"event_id":"EVT-CLOUD-0001","event_type":"order_created","order_id":"ORD-9001","customer_id":"CUST-0001","store_id":"STR-001","region":"LATAM_SOUTH","currency":"USD","amount":249.90,"event_ts":"2025-03-01T12:00:00Z","schema_version":"1.0"}'
-
-   # Monitor p95 lag & DLQ SLA using sql/02_realtime_monitoring_queries.sql
-   .\scripts\cleanup_gcp_streaming.ps1 -ProjectId "your-gcp-project" -StagingBucket "your-dataflow-bucket-09"
    ```
+
+4. **Monitor p95 lag & DLQ SLA in BigQuery and clean up afterwards:**
+   Execute `sql/02_realtime_monitoring_queries.sql` in BigQuery, then tear down resources with:
+
+   ```powershell
+   .\scripts\cleanup_gcp_streaming.ps1 -ProjectId "<PROJECT_ID>" -StagingBucket "<BUCKET>"
+   ```
+
+---
+
+### AWS Integration
+
+**Built-in Kafka adapter (`KafkaStreamBroker` over Amazon MSK `SASL_SSL`) + portable serverless equivalent (Kinesis Data Streams + Managed Service for Apache Flink + Redshift/S3).**
+
+1. **Authenticate via IAM / SSO and install the `kafka` extra (`confluent-kafka`):**
+
+   ```powershell
+   aws sso login --profile <AWS_PROFILE>
+   pip install -e ".[kafka]"
+   ```
+
+2. **Discover Amazon MSK TLS/SASL endpoints and retrieve SCRAM credentials from AWS Secrets Manager (zero repo secrets):**
+
+   ```powershell
+   aws kafka get-bootstrap-brokers --cluster-arn "arn:aws:kafka:<AWS_REGION>:<ACCOUNT_ID>:cluster/<MSK_CLUSTER>/<UUID>" --region <AWS_REGION>
+   $mskSecret = aws secretsmanager get-secret-value --secret-id "AmazonMSK_retail_streaming" --region <AWS_REGION> --query SecretString --output text | ConvertFrom-Json
+   ```
+
+3. **Run `stream-pipeline` directly against Amazon MSK with `SASL_SSL` + `SCRAM-SHA-256` (enforcing `schemas/order_event.schema.json`, `retail.orders.dlq`, 60s tumbling windows & alerts):**
+
+   ```powershell
+   $env:STREAM_BROKER_MODE = "kafka"
+   $env:KAFKA_BOOTSTRAP_SERVERS = "<MSK_BROKER_1>:9096,<MSK_BROKER_2>:9096"
+   $env:KAFKA_SECURITY_PROTOCOL = "SASL_SSL"
+   $env:KAFKA_SASL_MECHANISM = "SCRAM-SHA-256"
+   $env:KAFKA_SASL_USERNAME = $mskSecret.username
+   $env:KAFKA_SASL_PASSWORD = $mskSecret.password
+   stream-pipeline --broker kafka --events 1500 --partitions 4 --json-summary
+   ```
+
+4. **Managed stream compute & analytical sink on AWS:** run `Containerfile` on **Amazon ECS Fargate / EKS** with an IAM Task Role, or port windowed aggregations to **Amazon Managed Service for Apache Flink** reading from MSK / **Amazon Kinesis Data Streams** and sinking to **Amazon Redshift Streaming Ingestion** or **S3 Parquet** (via Data Firehose) with **CloudWatch + SNS** SLA alerts.
+
+---
+
+### Microsoft Azure Integration
+
+**Built-in Kafka adapter (`KafkaStreamBroker` over Azure Event Hubs Kafka endpoint `9093`) + portable equivalent (Event Hubs + Azure Stream Analytics / Fabric Eventstreams + Azure Data Explorer).**
+
+1. **Authenticate via Microsoft Entra ID (`az login`), provision Event Hubs (Standard/Premium with Kafka support), and configure Azure Key Vault:**
+
+   ```powershell
+   az login
+   az account set --subscription "<SUBSCRIPTION_ID>"
+   az eventhubs namespace create --name "<EH_NAMESPACE>" --resource-group "<RG>" --location "<AZURE_LOCATION>" --sku Standard
+   az eventhubs eventhub create --name "retail.orders.raw" --namespace-name "<EH_NAMESPACE>" --resource-group "<RG>" --partition-count 4
+   az eventhubs eventhub create --name "retail.orders.dlq" --namespace-name "<EH_NAMESPACE>" --resource-group "<RG>" --partition-count 2
+   az eventhubs eventhub create --name "retail.orders.alerts" --namespace-name "<EH_NAMESPACE>" --resource-group "<RG>" --partition-count 2
+   ```
+
+2. **Fetch the SAS connection string from Azure Key Vault (never hardcode it) and run `stream-pipeline` over Kafka `SASL_SSL` (`PLAIN`):**
+
+   ```powershell
+   pip install -e ".[kafka]"
+   $ehConn = az keyvault secret show --vault-name "<KEYVAULT_NAME>" --name "eventhubs-retail-conn" --query value -o tsv
+
+   $env:STREAM_BROKER_MODE = "kafka"
+   $env:KAFKA_BOOTSTRAP_SERVERS = "<EH_NAMESPACE>.servicebus.windows.net:9093"
+   $env:KAFKA_SECURITY_PROTOCOL = "SASL_SSL"
+   $env:KAFKA_SASL_MECHANISM = "PLAIN"
+   $env:KAFKA_SASL_USERNAME = '$ConnectionString'
+   $env:KAFKA_SASL_PASSWORD = $ehConn
+   stream-pipeline --broker kafka --events 1500 --partitions 4 --json-summary
+   ```
+
+3. **Managed stream compute & analytical sink on Azure:** deploy `Containerfile` to **Azure Container Apps / AKS** with Managed Identity, or port 60s tumbling windows (`ALLOWED_LATENESS_SECONDS=120`) to **Azure Stream Analytics** / **Microsoft Fabric Eventstreams** writing to **Azure Data Explorer (KQL)** / **Synapse** and archiving raw/DLQ streams to **ADLS Gen2** (Event Hubs Capture) with **Azure Monitor** alerts.
 
 ## Container Execution (Podman or Docker)
 

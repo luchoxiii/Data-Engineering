@@ -38,14 +38,15 @@ OPTIONS (
 CREATE TABLE IF NOT EXISTS `<PROJECT_ID>.streaming_retail.window_metrics_1m` (
     window_start_utc TIMESTAMP NOT NULL,
     region STRING NOT NULL,
+    currency STRING NOT NULL,
     event_count INT64 NOT NULL,
     total_amount FLOAT64 NOT NULL,
     window_emitted_utc TIMESTAMP NOT NULL
 )
 PARTITION BY DATE(window_start_utc)
-CLUSTER BY region
+CLUSTER BY region, currency
 OPTIONS (
-    description = 'Métricas agregadas por ventana tumbling de 1 minuto generadas por Dataflow (ACCUMULATING).',
+    description = 'Deltas de métricas por ventana tumbling de 1 minuto generadas por Dataflow (DISCARDING, aditivas sin doble conteo).',
     partition_expiration_days = 365,
     labels = [('classification', 'internal_analytics'), ('retention_days', '365')]
 );
@@ -84,19 +85,17 @@ QUALIFY ROW_NUMBER() OVER (
     ORDER BY ingested_utc ASC
 ) = 1;
 
--- Vista canónica de ventanas tumbling (toma la emisión más reciente tras late firings ACCUMULATING)
+-- Vista canónica de ventanas tumbling (agrega deltas DISCARDING por ventana, región y moneda sin mezclar divisas ni duplicar totales)
 CREATE OR REPLACE VIEW `<PROJECT_ID>.streaming_retail.vw_window_metrics_latest` AS
 SELECT
     window_start_utc,
     region,
-    event_count,
-    total_amount,
-    window_emitted_utc
+    currency,
+    SUM(event_count) AS event_count,
+    ROUND(SUM(total_amount), 2) AS total_amount,
+    MAX(window_emitted_utc) AS window_emitted_utc
 FROM `<PROJECT_ID>.streaming_retail.window_metrics_1m`
-QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY window_start_utc, region
-    ORDER BY window_emitted_utc DESC
-) = 1;
+GROUP BY window_start_utc, region, currency;
 
 -- Privilegios mínimos (OWASP A01)
 GRANT `roles/bigquery.dataEditor`
