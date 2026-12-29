@@ -13,6 +13,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -344,6 +345,39 @@ def _canonical_tie_hash(candidate: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _compute_monetary_dec(
+    raw_unit_price: str,
+    raw_discount_pct: str,
+    qty_val: int,
+    fx_rate: float,
+) -> tuple[float, float, float]:
+    """Cuantiza unit_price y discount_pct en Decimal (ROUND_HALF_UP) ANTES de calcular totales para consistencia contable."""
+    try:
+        unit_raw = Decimal(raw_unit_price.strip())
+    except InvalidOperation as exc:
+        raise ValueError("invalid_unit_price") from exc
+    if not unit_raw.is_finite() or unit_raw <= Decimal("0") or unit_raw > Decimal(str(MAX_UNIT_PRICE)):
+        raise ValueError("invalid_unit_price")
+    unit_q = unit_raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if unit_q <= Decimal("0.00"):
+        raise ValueError("invalid_unit_price")
+
+    raw_d = raw_discount_pct.strip()
+    try:
+        disc_raw = Decimal("0.00") if raw_d == "" else Decimal(raw_d)
+    except InvalidOperation as exc:
+        raise ValueError("invalid_discount_pct") from exc
+    if not disc_raw.is_finite() or disc_raw < Decimal("0") or disc_raw > Decimal("100"):
+        raise ValueError("invalid_discount_pct")
+    disc_q = disc_raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    fx_dec = Decimal(str(fx_rate))
+    gross_orig = (unit_q * Decimal(qty_val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    net_orig = (gross_orig * (Decimal("100") - disc_q) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    net_usd = (net_orig * fx_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return float(unit_q), float(disc_q), float(net_usd)
+
+
 def reconstruct_silver_from_bronze(
     bronze_table: pa.Table,
     fx_rates: Mapping[Any, float] | None = None,
@@ -383,30 +417,22 @@ def reconstruct_silver_from_bronze(
             validate_iso_date(odate)
             parsed_ts = parse_utc_timestamp(str(row.get("updated_at", "")))
             qf = float(str(row.get("raw_quantity", "")).strip())
-            price_val = float(str(row.get("raw_unit_price", "")).strip())
-            raw_d = str(row.get("raw_discount_pct", "")).strip()
-            disc_val = 0.0 if raw_d == "" else float(raw_d)
         except ValueError:
             continue
-        if (
-            not math.isfinite(qf)
-            or qf <= 0
-            or qf > MAX_QUANTITY
-            or qf % 1 != 0
-            or not math.isfinite(price_val)
-            or price_val <= 0.0
-            or price_val > MAX_UNIT_PRICE
-            or not math.isfinite(disc_val)
-            or disc_val < 0.0
-            or disc_val > 100.0
-        ):
+        if not math.isfinite(qf) or qf <= 0 or qf > MAX_QUANTITY or qf % 1 != 0:
             continue
         qty_val = int(qf)
-        gross_orig = round(qty_val * price_val, 2)
-        net_orig = round(gross_orig * (1.0 - disc_val / 100.0), 2)
         fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy)
-        net_usd = round(net_orig * fx, 2)
-        if not math.isfinite(gross_orig) or not math.isfinite(net_usd):
+        try:
+            unit_price_f, disc_pct_f, net_usd_f = _compute_monetary_dec(
+                str(row.get("raw_unit_price", "")),
+                str(row.get("raw_discount_pct", "")),
+                qty_val,
+                fx,
+            )
+        except ValueError:
+            continue
+        if not math.isfinite(net_usd_f):
             continue
         cand = _build_silver_candidate(
             order_id=oid,
@@ -418,9 +444,9 @@ def reconstruct_silver_from_bronze(
             category=category,
             currency=currency,
             quantity=qty_val,
-            unit_price=price_val,
-            discount_pct=disc_val,
-            net_amount_usd=net_usd,
+            unit_price=unit_price_f,
+            discount_pct=disc_pct_f,
+            net_amount_usd=net_usd_f,
             status=status,
             updated_at_utc=parsed_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
@@ -562,29 +588,37 @@ def run_multicloud_lakehouse(
             reasons.append("invalid_quantity")
 
         price_val = 0.0
-        try:
-            price_val = float(row.get("unit_price", "").strip())
-            if not math.isfinite(price_val) or price_val <= 0.0 or price_val > MAX_UNIT_PRICE:
-                reasons.append("invalid_unit_price")
-        except ValueError:
-            reasons.append("invalid_unit_price")
-
         disc_val = 0.0
-        try:
-            raw_d = row.get("discount_pct", "").strip()
-            disc_val = 0.0 if raw_d == "" else float(raw_d)
-            if not math.isfinite(disc_val) or disc_val < 0.0 or disc_val > 100.0:
-                reasons.append("invalid_discount_pct")
-        except ValueError:
-            reasons.append("invalid_discount_pct")
-
-        gross_orig = round(qty_val * price_val, 2) if not reasons else 0.0
-        net_orig = round(gross_orig * (1.0 - disc_val / 100.0), 2) if not reasons else 0.0
-        fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy) if not reasons else 1.0
+        net_usd = 0.0
         if not reasons:
-            fx_rates_applied[f"{currency}@{odate}"] = fx
-        net_usd = round(net_orig * fx, 2) if not reasons else 0.0
-        if not reasons and (not math.isfinite(gross_orig) or not math.isfinite(net_usd)):
+            fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy)
+            try:
+                price_val, disc_val, net_usd = _compute_monetary_dec(
+                    row.get("unit_price", ""),
+                    row.get("discount_pct", ""),
+                    qty_val,
+                    fx,
+                )
+                fx_rates_applied[f"{currency}@{odate}"] = fx
+            except ValueError as exc:
+                reasons.append(str(exc))
+        else:
+            # Validar también unit_price / discount_pct para registrar motivos completos en cuarentena
+            try:
+                _u = Decimal(row.get("unit_price", "").strip())
+                if not _u.is_finite() or _u <= Decimal("0") or _u > Decimal(str(MAX_UNIT_PRICE)):
+                    reasons.append("invalid_unit_price")
+            except InvalidOperation:
+                reasons.append("invalid_unit_price")
+            try:
+                _rd = row.get("discount_pct", "").strip()
+                _d = Decimal("0") if _rd == "" else Decimal(_rd)
+                if not _d.is_finite() or _d < Decimal("0") or _d > Decimal("100"):
+                    reasons.append("invalid_discount_pct")
+            except InvalidOperation:
+                reasons.append("invalid_discount_pct")
+
+        if not reasons and not math.isfinite(net_usd):
             reasons.append("numeric_overflow")
 
         if reasons:

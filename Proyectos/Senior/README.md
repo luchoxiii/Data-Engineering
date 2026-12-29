@@ -4,7 +4,7 @@
 
 Colección de **5 plataformas empresariales (Nivel Senior)** de Ingeniería de Datos diseñadas con arquitectura de producción multi-cloud, baja latencia, seguridad DevSecOps y cumplimiento regulatorio (**AWS, Azure, GCP y Databricks**): **Lakehouse Empresarial Multi-Cloud con Delta Lake + Apache Iceberg v2 (UniForm) y Terraform (`11`)**, **Plataforma Fintech en Tiempo Real con Apache Kafka + Apache Flink CEP + Delta Lake + BigQuery/Redshift (`12`)**, **Plataforma Empresarial de Gobierno y Calidad de Datos (`13`)**, **DevSecOps e Infraestructura como Código (`14`)** y **Plataforma de Datos Empresarial End-to-End (`15`)**.
 
-Los **5 proyectos implementados (`11`–`15`)** incluyen **aceleración nativa opcional en Rust** (`portfolio_fast_core` / `orjson` con fallback portátil a Python puro), **gobernanza y cumplimiento verificados** (RBAC *Deny-by-Default*, PCI-DSS anti-PAN, enmascaramiento dinámico PII, retención y purga GDPR, auditoría WORM inmutable, Policy-as-Code y linaje), controles **OWASP Top 10 / CWE**, pruebas automatizadas estrictas (`pytest -W error`: **121 tests aprobados, 0 fallidos, 0 advertencias**) y **reproducibilidad total en Docker y Podman** mediante `Containerfile` OCI rootless (`USER appuser`, UID `10001`).
+Los **5 proyectos implementados (`11`–`15`)** incluyen **aceleración nativa opcional en Rust** (`portfolio_fast_core` / `orjson` con fallback portátil a Python puro), **gobernanza y cumplimiento verificados** (RBAC *Deny-by-Default*, PCI-DSS anti-PAN, enmascaramiento dinámico PII, retención y purga GDPR, auditoría WORM inmutable, Policy-as-Code y linaje), controles **OWASP Top 10 / CWE**, pruebas automatizadas estrictas (`pytest -W error`: **139 tests aprobados, 0 fallidos, 0 advertencias**) y **reproducibilidad total en Docker y Podman** mediante `Containerfile` OCI rootless (`USER appuser`, UID `10001`).
 
 ---
 
@@ -138,12 +138,12 @@ podman compose up -d
 
 | Proyecto | Estado | Tests (`pytest -W error`) | Validación estática / Gobernanza | SAST & Compliance |
 | :--- | :---: | :---: | :--- | :---: |
-| **11-multicloud-lakehouse** | ✅ Implementado | **25 passed** | `multicloud-lakehouse --validate-multicloud` OK (11 controles, 4 módulos Terraform) | 0 hallazgos |
-| **12-fintech-realtime-platform** | ✅ Implementado | **34 passed** | `fintech-platform --validate-fintech` OK (11 controles, Flink/Kafka/PCI-DSS) | 0 hallazgos |
-| **13-enterprise-data-governance** | ✅ Implementado | **21 passed** | `governance-platform --validate-governance` OK (13 controles, UC/Purview/Dataplex/GDPR) | 0 hallazgos |
-| **14-devsecops-iac** | ✅ Implementado | **23 passed** | `devsecops-iac --validate-devsecops` OK (12 controles, Terraform/K8s/OIDC/WORM) | 0 hallazgos |
-| **15-enterprise-data-platform** | ✅ Implementado | **18 passed** | `enterprise-platform --validate-platform` OK (7 controles, Terraform/Airflow/dbt/Compose/WORM) | 0 hallazgos |
-| **Total Senior verificado (`11`–`15`)** | **5/5 activos** | **121 passed, 0 failed** | **5/5 scripts `.ps1` válidos por AST PowerShell** | **0 hallazgos** |
+| **11-multicloud-lakehouse** | ✅ Implementado | **29 passed** | `multicloud-lakehouse --validate-multicloud` OK (11 controles, 4 módulos Terraform) | 0 hallazgos |
+| **12-fintech-realtime-platform** | ✅ Implementado | **38 passed** | `fintech-platform --validate-fintech` OK (11 controles, Flink/Kafka/PCI-DSS) | 0 hallazgos |
+| **13-enterprise-data-governance** | ✅ Implementado | **25 passed** | `governance-platform --validate-governance` OK (13 controles, UC/Purview/Dataplex/GDPR) | 0 hallazgos |
+| **14-devsecops-iac** | ✅ Implementado | **25 passed** | `devsecops-iac --validate-devsecops` OK (12 controles, Terraform/K8s/OIDC/WORM) | 0 hallazgos |
+| **15-enterprise-data-platform** | ✅ Implementado | **22 passed** | `enterprise-platform --validate-platform` OK (7 controles, Terraform/Airflow/dbt/Compose/WORM) | 0 hallazgos |
+| **Total Senior verificado (`11`–`15`)** | **5/5 activos** | **139 passed, 0 failed** | **5/5 scripts `.ps1` válidos por AST PowerShell** | **0 hallazgos** |
 
 ---
 

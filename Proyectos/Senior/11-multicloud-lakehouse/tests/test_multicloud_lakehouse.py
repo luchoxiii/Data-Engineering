@@ -726,4 +726,37 @@ def test_audit_round3_rebuild_tie_parity_fx_validation_and_multiprocess_os_lock(
     assert lines == ["A:enter", "A:exit", "B:enter", "B:exit"]
 
 
+def test_audit_round4_utf8_serializer_hash_parity_and_decimal_price_total_consistency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import multicloud_lakehouse.table_formats as tf_mod
+    from multicloud_lakehouse.pipeline import reconstruct_silver_from_bronze
+
+    # 1. Hash idéntico con orjson vs json stdlib para cadenas UTF-8 ('café')
+    tbl_utf8 = pa.Table.from_pylist([{"id": "1", "label": "café"}])
+    hash_default = tf_mod._compute_canonical_sha256(tbl_utf8, ("id",))
+    with monkeypatch.context() as mp:
+        mp.setattr(tf_mod, "_orjson", None)
+        hash_stdlib = tf_mod._compute_canonical_sha256(tbl_utf8, ("id",))
+    assert hash_default == hash_stdlib
+
+    # 2. Precio 1.005 x 3 -> unit_price=1.01 y net_amount_usd=3.03 (consistente en vivo y rebuild)
+    dec_src = tmp_path / "dec_src"
+    (dec_src / "aws_s3").mkdir(parents=True)
+    hdr = "order_id,order_date,customer_id,customer_email,region,category,quantity,unit_price,discount_pct,currency,status,updated_at,notes\n"
+    row = "MC-DEC-1,2025-03-10,C-1,dec@example.com,NORTH_AMERICA,cloud_hardware,3,1.005,0,USD,completed,2025-03-10T10:00:00Z,cafe\n"
+    (dec_src / "aws_s3" / "d.csv").write_text(hdr + row, encoding="utf-8")
+
+    cfg = _make_cfg(tmp_path / "dec_out", sources_dir=dec_src)
+    run_multicloud_lakehouse(cfg)
+    silver = read_open_table_version(tmp_path / "dec_out" / "lakehouse" / "silver" / "orders_unified").to_pylist()
+    bronze = read_open_table_version(tmp_path / "dec_out" / "lakehouse" / "bronze" / "orders_raw")
+    rebuilt = reconstruct_silver_from_bronze(bronze)
+    assert silver == rebuilt
+    assert silver[0]["unit_price"] == 1.01
+    assert silver[0]["net_amount_usd"] == 3.03
+    assert round(silver[0]["unit_price"] * silver[0]["quantity"], 2) == silver[0]["net_amount_usd"]
+
+
+
 

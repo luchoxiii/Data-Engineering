@@ -209,7 +209,7 @@ def _compute_canonical_sha256(
     table: pa.Table,
     partition_columns: tuple[str, ...] = (),
 ) -> str:
-    """Calcula un hash determinístico incluyendo filas, esquema Arrow completo (tipos/nulabilidad) y particiones."""
+    """Calcula un hash UTF-8 determinístico idéntico con orjson o json stdlib (ensure_ascii=False)."""
     payload = {
         "schema": [
             {"name": f.name, "type": str(f.type), "nullable": f.nullable}
@@ -224,7 +224,13 @@ def _compute_canonical_sha256(
             return hashlib.sha256(canonical).hexdigest()
         except TypeError:
             pass
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
 
