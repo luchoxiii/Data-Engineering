@@ -133,3 +133,80 @@ def test_databricks_notebooks_handle_file_fingerprint_null_status_and_determinis
     assert 'F.col("status_clean").isNull() | ~F.col("status_clean").isin("COMPLETED", "CANCELLED")' in nb2
     assert 'F.col("_source_file").desc()' in nb2
     assert "s.order_date > t.order_date" in nb2
+
+
+def test_bronze_idempotency_and_silver_business_version_precedence(tmp_path: Path) -> None:
+    """Re-ingestar v1 (t=10:00) tras v2 (t=12:00) no duplica Bronze ni sobrescribe v2 en Silver."""
+    cfg = _make_config(tmp_path)
+    header = (
+        "order_id,order_date,customer_id,customer_email,product_id,category,channel,"
+        "region,quantity,unit_price,discount_pct,status,event_ts,source_version\n"
+    )
+
+    v1_csv = tmp_path / "orders_v1.csv"
+    v1_csv.write_text(
+        header
+        + "LK-VER-001,2025-02-10,C-10,alice@example.com,SKU-1,home,web,AMBA,1,100.00,0,COMPLETED,2025-02-10T10:00:00Z,1\n",
+        encoding="utf-8",
+    )
+    v2_csv = tmp_path / "orders_v2.csv"
+    v2_csv.write_text(
+        header
+        + "LK-VER-001,2025-02-10,C-10,alice@example.com,SKU-1,home,web,AMBA,4,125.00,0,COMPLETED,2025-02-10T12:00:00Z,2\n",
+        encoding="utf-8",
+    )
+
+    r1 = run_medallion_pipeline(cfg, batch_files=[v1_csv], run_optimize=False)
+    assert r1.bronze_rows_appended == 1
+    r2 = run_medallion_pipeline(cfg, batch_files=[v2_csv], run_optimize=False)
+    assert r2.bronze_rows_appended == 1
+
+    bronze_path = str(cfg.lakehouse_root_dir / "bronze" / "orders_raw")
+    silver_path = str(cfg.lakehouse_root_dir / "silver" / "orders")
+    assert len(DeltaTable(bronze_path).to_pandas(engine="datafusion")) == 2
+
+    # Re-ingesta idéntica de v1 con _ingested_at posterior -> Bronze omite duplicado (0 filas) y Silver conserva v2
+    r3_repeat = run_medallion_pipeline(cfg, batch_files=[v1_csv], run_optimize=False)
+    assert r3_repeat.bronze_rows_appended == 0
+    assert len(DeltaTable(bronze_path).to_pandas(engine="datafusion")) == 2
+
+    # Incluso si v1 reingresa en un archivo nuevo (nombre léxico mayor + _ingested_at más nuevo),
+    # Silver ordena estrictamente por versión de negocio (event_ts / source_version) y retiene v2 (t=12:00).
+    z_replay_v1 = tmp_path / "zzz_late_replay_v1.csv"
+    z_replay_v1.write_text(
+        header
+        + "LK-VER-001,2025-02-10,C-10,alice@example.com,SKU-1,home,web,AMBA,1,100.00,0,CANCELLED,2025-02-10T10:00:00Z,1\n"
+        + "LK-VER-002,2025-02-10,C-11,bob@example.com,SKU-2,sports,web,AMBA,2,50.00,0,COMPLETED,2025-02-10T11:00:00Z,1\n",
+        encoding="utf-8",
+    )
+    r4_replay = run_medallion_pipeline(cfg, batch_files=[z_replay_v1], run_optimize=False)
+    assert r4_replay.bronze_rows_appended == 2
+
+    silver_df = DeltaTable(silver_path).to_pandas(engine="datafusion")
+    v1_row = silver_df.loc[silver_df["order_id"] == "LK-VER-001"].iloc[0]
+    assert int(v1_row["quantity"]) == 4
+    assert float(v1_row["net_amount"]) == 500.0
+    assert str(v1_row["status"]) == "COMPLETED"
+    assert str(v1_row["_business_ts"]) == "2025-02-10T12:00:00.000000Z"
+    assert int(v1_row["_source_version"]) == 2
+
+    # Desempate por source_version ante igual event_ts: v1 (source_version=1) reingestado no vence a source_version=2
+    same_ts_v2 = tmp_path / "same_ts_v2.csv"
+    same_ts_v2.write_text(
+        header
+        + "LK-VER-002,2025-02-10,C-11,bob@example.com,SKU-2,sports,web,AMBA,7,50.00,0,COMPLETED,2025-02-10T11:00:00Z,2\n",
+        encoding="utf-8",
+    )
+    run_medallion_pipeline(cfg, batch_files=[same_ts_v2], run_optimize=False)
+    same_ts_v1_late = tmp_path / "zzz_same_ts_v1_late.csv"
+    same_ts_v1_late.write_text(
+        header
+        + "LK-VER-002,2025-02-10,C-11,bob@example.com,SKU-2,sports,web,AMBA,2,50.00,0,CANCELLED,2025-02-10T11:00:00Z,1\n",
+        encoding="utf-8",
+    )
+    run_medallion_pipeline(cfg, batch_files=[same_ts_v1_late], run_optimize=False)
+    silver_final = DeltaTable(silver_path).to_pandas(engine="datafusion")
+    row2 = silver_final.loc[silver_final["order_id"] == "LK-VER-002"].iloc[0]
+    assert int(row2["quantity"]) == 7
+    assert int(row2["_source_version"]) == 2
+    assert str(row2["status"]) == "COMPLETED"

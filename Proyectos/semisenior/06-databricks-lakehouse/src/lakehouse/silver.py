@@ -12,6 +12,7 @@ import pandas as pd
 import pyarrow as pa
 from deltalake import DeltaTable, write_deltalake
 
+from lakehouse.bronze import CANONICAL_HASH_COLUMNS, OPTIONAL_VERSION_COLUMNS, compute_record_sha256
 from lakehouse.config import LakehouseConfig
 from lakehouse.logger import get_logger
 from lakehouse.security import hash_pii_email, safe_table_path, sanitize_csv_value
@@ -47,6 +48,9 @@ SILVER_ARROW_SCHEMA = pa.schema(
         pa.field("gross_amount", pa.float64(), nullable=False),
         pa.field("net_amount", pa.float64(), nullable=False),
         pa.field("status", pa.string(), nullable=False),
+        pa.field("_business_ts", pa.string(), nullable=False),
+        pa.field("_source_version", pa.int64(), nullable=False),
+        pa.field("_record_sha256", pa.string(), nullable=False),
         pa.field("_source_file", pa.string(), nullable=False),
         pa.field("_ingested_at", pa.string(), nullable=False),
         pa.field("_processed_at", pa.string(), nullable=False),
@@ -68,6 +72,41 @@ class SilverResult:
 def _clean_text(series: pd.Series) -> pd.Series:
     cleaned = series.astype("string").str.strip()
     return cleaned.mask(cleaned.str.lower().isin(NULL_SENTINELS), pd.NA)
+
+
+def _parse_optional_utc_ts(raw_val: object) -> str | None:
+    """Normaliza timestamp ISO-8601 a UTC (`%Y-%m-%dT%H:%M:%S.%fZ`); '' si ausente, None si inválido."""
+    if pd.isna(raw_val):
+        return ""
+    text = str(raw_val).strip()
+    if text.lower() in NULL_SENTINELS:
+        return ""
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _parse_optional_source_version(raw_val: object) -> int | None:
+    """Parsea `source_version` entero no negativo; 0 si ausente, None si inválido."""
+    if pd.isna(raw_val):
+        return 0
+    if isinstance(raw_val, bool):
+        return None
+    text = str(raw_val).strip()
+    if text.lower() in NULL_SENTINELS:
+        return 0
+    if not re.fullmatch(r"\d+", text):
+        return None
+    val = int(text)
+    if val > (2**63 - 1):
+        return None
+    return val
 
 
 def _save_quarantine(quarantine_df: pd.DataFrame, quarantine_dir: Path, run_id: str) -> Path | None:
@@ -116,6 +155,10 @@ def process_silver_merge(
         return SilverResult(silver_path, 0, 0, 0, 0, version, None)
 
     df = raw_df.copy()
+    for opt_col in OPTIONAL_VERSION_COLUMNS:
+        if opt_col not in df.columns:
+            df[opt_col] = pd.NA
+
     for col in ("order_id", "customer_id", "customer_email", "product_id", "category", "channel", "region", "status"):
         df[col] = _clean_text(df[col])
 
@@ -127,6 +170,9 @@ def process_silver_merge(
     df["status"] = df["status"].str.upper()
 
     parsed_date = pd.to_datetime(df["order_date"].astype("string").str.strip(), format="%Y-%m-%d", errors="coerce")
+    parsed_event_ts = df["event_ts"].map(_parse_optional_utc_ts)
+    parsed_updated_at = df["updated_at"].map(_parse_optional_utc_ts)
+    parsed_source_ver = df["source_version"].map(_parse_optional_source_version)
     qty = pd.to_numeric(df["quantity"], errors="coerce")
     price = pd.to_numeric(df["unit_price"], errors="coerce")
     disc = pd.to_numeric(_clean_text(df["discount_pct"]).fillna("0"), errors="coerce")
@@ -148,6 +194,9 @@ def process_silver_merge(
         _add(df[col].str.len().fillna(0) > max_len, f"too_long_{col}")
 
     _add(parsed_date.isna(), "invalid_order_date")
+    _add(parsed_event_ts.isna(), "invalid_event_ts")
+    _add(parsed_updated_at.isna(), "invalid_updated_at")
+    _add(parsed_source_ver.isna(), "invalid_source_version")
     _add(qty.isna() | ~np.isfinite(qty) | (qty <= 0) | (qty % 1 != 0), "invalid_quantity")
     _add(price.isna() | ~np.isfinite(price) | (price <= 0), "invalid_unit_price")
     _add(disc.isna() | ~np.isfinite(disc) | (disc < 0) | (disc > 100), "invalid_discount_pct")
@@ -168,9 +217,10 @@ def process_silver_merge(
     duplicates_removed = 0
 
     if not valid_df.empty:
-        valid_df["order_date"] = parsed_date.loc[~invalid_mask].dt.date
-        valid_df["order_year"] = parsed_date.loc[~invalid_mask].dt.year.astype("int32")
-        valid_df["order_month"] = parsed_date.loc[~invalid_mask].dt.month.astype("int32")
+        valid_dates = parsed_date.loc[~invalid_mask]
+        valid_df["order_date"] = valid_dates.dt.date
+        valid_df["order_year"] = valid_dates.dt.year.astype("int32")
+        valid_df["order_month"] = valid_dates.dt.month.astype("int32")
         valid_df["customer_email_hash"] = valid_df["customer_email"].map(hash_pii_email)
         valid_df["quantity"] = qty.loc[~invalid_mask].astype("int64")
         valid_df["unit_price"] = price.loc[~invalid_mask].round(2).astype("float64")
@@ -185,9 +235,41 @@ def process_silver_merge(
             .dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         )
 
-        # Deduplicación determinista: prevalece el evento más reciente (order_date, _ingested_at) con desempate estable
+        # Precedencia estricta por versión de negocio:
+        # 1) updated_at / event_ts UTC (fallback order_date a 00:00:00Z si no vienen)
+        # 2) source_version explícita (0 si ausente)
+        # 3) _source_file (orden determinista de lotes)
+        # 4) _record_sha256 (hash canónico del contenido)
+        # Nunca se usa _ingested_at para desempatar: un re-procesamiento tardío jamás puede
+        # sobrescribir una versión de negocio más reciente.
+        date_fallback_ts = valid_dates.dt.strftime("%Y-%m-%dT00:00:00.000000Z")
+        upd_ts_valid = parsed_updated_at.loc[~invalid_mask]
+        evt_ts_valid = parsed_event_ts.loc[~invalid_mask]
+        business_ts: list[str] = []
+        for u_ts, e_ts, d_ts in zip(upd_ts_valid, evt_ts_valid, date_fallback_ts):
+            if u_ts:
+                business_ts.append(str(u_ts))
+            elif e_ts:
+                business_ts.append(str(e_ts))
+            else:
+                business_ts.append(str(d_ts))
+        valid_df["_business_ts"] = business_ts
+        valid_df["_source_version"] = parsed_source_ver.loc[~invalid_mask].astype("int64")
+
+        if "_record_sha256" in valid_df.columns and valid_df["_record_sha256"].notna().all():
+            valid_df["_record_sha256"] = valid_df["_record_sha256"].astype(str)
+        else:
+            raw_valid = raw_df.loc[~invalid_mask].copy()
+            for opt_col in OPTIONAL_VERSION_COLUMNS:
+                if opt_col not in raw_valid.columns:
+                    raw_valid[opt_col] = None
+            valid_df["_record_sha256"] = [
+                compute_record_sha256(vals)
+                for vals in raw_valid[list(CANONICAL_HASH_COLUMNS)].itertuples(index=False, name=None)
+            ]
+
         valid_df = valid_df.sort_values(
-            ["order_date", "_ingested_at", "_source_file", "_batch_id", "status", "quantity", "unit_price"],
+            ["_business_ts", "_source_version", "_source_file", "_record_sha256"],
             kind="stable",
         )
         before_dedup = len(valid_df)
@@ -216,8 +298,12 @@ def process_silver_merge(
                 )
                 .when_matched_update_all(
                     predicate=(
-                        "s.order_date > t.order_date "
-                        "OR (s.order_date = t.order_date AND s._ingested_at >= t._ingested_at)"
+                        "s._business_ts > t._business_ts "
+                        "OR (s._business_ts = t._business_ts AND s._source_version > t._source_version) "
+                        "OR (s._business_ts = t._business_ts AND s._source_version = t._source_version "
+                        "    AND s._source_file > t._source_file) "
+                        "OR (s._business_ts = t._business_ts AND s._source_version = t._source_version "
+                        "    AND s._source_file = t._source_file AND s._record_sha256 > t._record_sha256)"
                     )
                 )
                 .when_not_matched_insert_all()
