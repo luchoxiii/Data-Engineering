@@ -5,9 +5,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import numpy as np
@@ -70,6 +72,45 @@ SAFE_PARTITION_VALUE_RE = re.compile(r"^[a-z0-9_-]{1,50}$")
 FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n")
 SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
+MAX_INT64: int = (1 << 63) - 1
+_MIN_QUANTITY_DEC: Decimal = Decimal(1)
+_MAX_QUANTITY_DEC: Decimal = Decimal(MAX_INT64)
+
+
+def _parse_valid_quantity(value: object) -> int | None:
+    """Valida quantity como entero finito en [1, 2**63 - 1] vía Decimal antes de castear a int64.
+
+    Rechaza booleanos, valores fraccionarios, NaN/Inf y desbordamientos (ej. 1e20 o 2**63)
+    para evitar silent wraparound hacia INT64_MIN (-9223372036854775808).
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, np.integer)):
+        qty = int(value)
+        return qty if 1 <= qty <= MAX_INT64 else None
+    if isinstance(value, (float, np.floating)):
+        fval = float(value)
+        if not math.isfinite(fval):
+            return None
+        dec = Decimal(str(fval))
+    elif isinstance(value, Decimal):
+        dec = value
+    else:
+        if pd.isna(value):
+            return None
+        text = str(value).strip()
+        if not text or text.lower() in NULL_SENTINELS:
+            return None
+        try:
+            dec = Decimal(text)
+        except InvalidOperation:
+            return None
+
+    if not dec.is_finite() or dec < _MIN_QUANTITY_DEC or dec > _MAX_QUANTITY_DEC:
+        return None
+    if dec != dec.to_integral_value():
+        return None
+    return int(dec)
 
 
 def sanitize_csv_value(value: object) -> object:
@@ -237,7 +278,12 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
         format="%Y-%m-%d",
         errors="coerce",
     )
-    quantity_num = pd.to_numeric(df["quantity"], errors="coerce")
+    parsed_quantities: list[int | None] = [_parse_valid_quantity(v) for v in df["quantity"]]
+    invalid_quantity_mask = pd.Series(
+        [q is None for q in parsed_quantities],
+        index=df.index,
+        dtype="bool",
+    )
     unit_price_num = pd.to_numeric(df["unit_price"], errors="coerce")
     unit_price_rounded = unit_price_num.round(2)
 
@@ -256,10 +302,7 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
         "invalid_category_format",
     )
     _add_reason(parsed_date.isna(), "invalid_order_date")
-    _add_reason(
-        quantity_num.isna() | ~np.isfinite(quantity_num) | (quantity_num <= 0) | (quantity_num % 1 != 0),
-        "invalid_quantity",
-    )
+    _add_reason(invalid_quantity_mask, "invalid_quantity")
     _add_reason(
         unit_price_num.isna()
         | ~np.isfinite(unit_price_num)
@@ -274,8 +317,11 @@ def clean_and_validate_orders(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     quarantine_df = quarantine_df.drop_duplicates().reset_index(drop=True)
 
     valid_df = df.loc[~invalid_mask].copy()
+    valid_quantities = [
+        q for q, is_inv in zip(parsed_quantities, invalid_mask.tolist()) if not is_inv and q is not None
+    ]
     valid_df["order_date"] = parsed_date.loc[~invalid_mask].dt.date
-    valid_df["quantity"] = quantity_num.loc[~invalid_mask].astype("int64")
+    valid_df["quantity"] = pd.Series(valid_quantities, index=valid_df.index, dtype="int64")
     valid_df["unit_price"] = unit_price_rounded.loc[~invalid_mask].astype("float64")
     valid_df["total_amount"] = (valid_df["quantity"] * valid_df["unit_price"]).round(2)
     valid_df["order_year"] = parsed_date.loc[~invalid_mask].dt.year.astype("int64")

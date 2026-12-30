@@ -200,3 +200,96 @@ def test_transform_parses_multiline_pretty_printed_json_objects(tmp_path: Path) 
     assert result.rows_valid == 3
     assert result.rows_quarantined == 0
     assert len(result.parquet_keys) == 1
+
+
+def test_transform_quarantines_int64_overflow_and_boolean_quantities(tmp_path: Path) -> None:
+    import json
+
+    storage = LocalStorageBackend(tmp_path / "lake")
+    records = [
+        {
+            "order_id": "ORD-OVF-SCI",
+            "order_date": "2025-03-08",
+            "customer_id": "C-1",
+            "product_id": "SKU-1",
+            "product_name": "Overflow Sci",
+            "category": "home",
+            "channel": "web",
+            "quantity": 1e20,
+            "unit_price": 10.0,
+            "currency": "USD",
+        },
+        {
+            "order_id": "ORD-OVF-I64",
+            "order_date": "2025-03-08",
+            "customer_id": "C-1",
+            "product_id": "SKU-2",
+            "product_name": "Overflow Int64",
+            "category": "home",
+            "channel": "web",
+            "quantity": 2**63,
+            "unit_price": 10.0,
+            "currency": "USD",
+        },
+        {
+            "order_id": "ORD-BOOL",
+            "order_date": "2025-03-08",
+            "customer_id": "C-1",
+            "product_id": "SKU-3",
+            "product_name": "Bool Qty",
+            "category": "home",
+            "channel": "web",
+            "quantity": True,
+            "unit_price": 10.0,
+            "currency": "USD",
+        },
+        {
+            "order_id": "ORD-FRAC",
+            "order_date": "2025-03-08",
+            "customer_id": "C-1",
+            "product_id": "SKU-4",
+            "product_name": "Frac Qty",
+            "category": "home",
+            "channel": "web",
+            "quantity": 2.5,
+            "unit_price": 10.0,
+            "currency": "USD",
+        },
+        {
+            "order_id": "ORD-VALID",
+            "order_date": "2025-03-08",
+            "customer_id": "C-1",
+            "product_id": "SKU-5",
+            "product_name": "Valid Item",
+            "category": "home",
+            "channel": "web",
+            "quantity": 3,
+            "unit_price": 10.0,
+            "currency": "USD",
+        },
+    ]
+    storage.upload_bytes(
+        "raw/orders/ingestion_date=2025-03-08/overflow.json",
+        json.dumps(records).encode("utf-8"),
+    )
+
+    result = transform_raw_to_parquet(storage)
+    assert result.rows_read == 5
+    assert result.rows_valid == 1
+    assert result.rows_quarantined == 4
+    reasons = dict(
+        zip(
+            result.quarantine_df["order_id"],
+            result.quarantine_df["rejection_reason"],
+        )
+    )
+    assert "invalid_quantity" in reasons["ORD-OVF-SCI"]
+    assert "invalid_quantity" in reasons["ORD-OVF-I64"]
+    assert "invalid_quantity" in reasons["ORD-BOOL"]
+    assert "invalid_quantity" in reasons["ORD-FRAC"]
+
+    assert len(result.parquet_keys) == 1
+    table = pq.read_table(io.BytesIO(storage.download_bytes(result.parquet_keys[0])))
+    assert table.num_rows == 1
+    assert table.column("order_id").to_pylist() == ["ORD-VALID"]
+    assert table.column("quantity").to_pylist() == [3]
