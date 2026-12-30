@@ -1,83 +1,130 @@
-# Data Science, Graphs, GraphRAG & NLP Specialization (`projects/extras/data-science/`)
+# Multi-Level & Domain Extra Projects — Data Engineering Portfolio (`16`–`29`)
 
 > **Idioma / Language:** [Español](README.md) | **English**
 
-Collection of **3 Data Science specialization projects engineered to production Data Engineering standards (`21`, `22`, `25`)**: graph analytics on **Neo4j 5 + Graph Data Science (`21`)**, hybrid **GraphRAG (`22`)**, and governed **NLP** ticket classification (`25`).
+Collection of **14 complementary and domain-specialized projects (`16`–`29`)** organized by **technical tier and industry vertical** inside `projects/extras/`: **Advanced Cloud & Capstone (`16`–`20`)**, **Snowflake ELT (`23`)**, **Microsoft Fabric Lakehouse (`29`)**, **Data Science / Graphs / GraphRAG / NLP (`21`, `22`, `25`)**, and **Industry Verticals (`24`, `26`, `27`, `28` — Finance, Geospatial, Oil & Gas, and Mining)**.
 
-Every implemented project combines a **zero-cost deterministic local engine**, real production integration, **OWASP Top 10 / CWE** security and **PII (`SHA-256`)** pseudonymization, optional native **Rust** acceleration (`portfolio_fast_core` / `orjson`), strict automated testing (`pytest -W error`), and **Docker & Podman reproducibility** via rootless OCI `Containerfile` definitions (`USER appuser`).
-
-> **Current status:** **3/3 projects implemented and verified (`21-neo4j-retail-graph` + `22-graphrag-neo4j` + `25-nlp-ticket-classification`, `70 passed`, `0 warnings`, `30/30` static checks)** — specialization **100% complete**.
+All **14 projects (`16`–`29`) are implemented, hardened, and verified (`497 passed` under `pytest -W error`, 0 failures, 0 skipped, 0 warnings, 0 SAST/compliance findings)** following the same engineering standards as `01`–`15`: decoupled architecture documented with ADRs and trust boundaries, verified idempotency, domain regulatory compliance, **OWASP Top 10 (2021) A01–A10 / CWE** security controls, and **Docker + Podman reproducibility** (`Containerfile` rootless).
 
 ---
 
-## Architectural Map (`data-science/`)
+## Architectural Map of Sub-Levels, Boundaries & Verticals (`extras/`)
 
 ```mermaid
 flowchart TB
-    P21["21. Neo4j Retail Graph Analytics (✅ Implemented)<br/>Idempotent ETL + Quarantine → Neo4j 5 Property Graph<br/>GDS 2.x (Jaccard · Louvain · PageRank) → Hybrid Top-N Recommendations"]
-    P22["22. Hybrid GraphRAG with Neo4j (✅ Implemented)<br/>Validated Structured LLM Extraction → Neo4j Vector Index + Knowledge Graph<br/>Multi-Hop Hybrid Retrieval with Citations & Evaluation"]
-    P25["25. NLP Ticket Classification (✅ Implemented)<br/>Pre-ML PII Masking → TF-IDF + Calibrated Logistic Regression<br/>Automated Triage + Human-in-the-Loop Gate + SHA-256 CWE-502"]
+    subgraph L1["Advanced Cloud & Capstone Tier (16–20)"]
+        P16["16 · E-Commerce Data Lake<br/>S3 → Glue/PySpark → Hive Parquet → Athena"]
+        P17["17 · IoT Streaming<br/>Sensors → Kinesis → Lambda → S3 + SNS"]
+        P18["18 · Financial Warehouse<br/>S3 COPY → Redshift Star Schema → Spectrum"]
+        P19["19 · ML Feature Store<br/>EMR Spark → Point-in-Time RFM + PSI → SageMaker"]
+        P20["20 · Enterprise Capstone<br/>Batch + Stream → Medallion + DW + RBAC + IaC"]
+    end
 
-    P21 --> P22 --> P25
+    subgraph L2["Cloud DW, Fabric & AI / Graph / NLP Specializations (21, 22, 23, 25, 29)"]
+        P23["23 · Snowflake ELT<br/>Stage → COPY INTO → Streams/Tasks → Dynamic Tables"]
+        P29["29 · Microsoft Fabric Lakehouse<br/>OneLake Files/raw → Medallion V-Order → SQL Endpoint & Direct Lake"]
+        P21["21 · Neo4j Retail Graph<br/>Idempotent ETL → Neo4j 5 + GDS Recommender"]
+        P22["22 · GraphRAG Neo4j<br/>Vector Index + Validated KG → Multi-Hop QA + Citations"]
+        P25["25 · NLP Ticket Triage<br/>PII Masking → SafeJSON Model + HITL Gate"]
+    end
+
+    subgraph L3["Industry Verticals (24, 26, 27, 28)"]
+        P24["24 · Finance (Market Risk)<br/>Zero Look-Ahead VaR/CVaR · Kupiec · Basel III"]
+        P26["26 · Geospatial (GIS)<br/>Metric UTM CRS · Spatial Join · GeoParquet"]
+        P27["27 · Energy (Oil & Gas)<br/>Arps Curves (soft_l1/AICc) · SPE-PRMS EUR"]
+        P28["28 · Mining (Geostatistics)<br/>QA/QC · Variogram · LOOCV Kriging vs IDW · JORC"]
+    end
+
+    STD["Cross-Cutting Portfolio Standards<br/>Atomic Parquet/GeoParquet (OS Lock + Readback) · SQLite WAL WORM<br/>OWASP Top 10 (A01–A10) · Domain Compliance · Rootless Docker & Podman"]
+
+    L1 --> STD
+    L2 --> STD
+    L3 --> STD
 ```
 
 ---
 
-## Comparison Matrix: Projects, Architecture Used, and Rationale
+## Complete Catalog of Extra Projects (`16`–`29`)
 
-| # | Project | Status | What It Does | Architecture Used | Why This Architecture Was Chosen | Core Stack | Container / Orchestration |
-| :-: | :--- | :---: | :--- | :--- | :--- | :--- | :--- |
-| **21** | [21-neo4j-retail-graph](21-neo4j-retail-graph/README.en.md) | ✅ Implemented (`20 passed`) | Models retail purchases in a property graph, builds weighted co-purchase edges (`CO_PURCHASED`), detects affinity communities (**Louvain**), scores anchor products (**PageRank**), and serves **explainable hybrid Top-N recommendations** with 100% coverage including cold-start users. | **Graph Analytics Pipeline (Idempotent ETL + Quarantine → Neo4j 5 Property Graph → Neo4j GDS 2.x Jaccard / Louvain / PageRank → 3-Stage Hybrid Top-N Cascade)**. | Multi-hop retail relationships (`Customer → Order → Product ← Order ← Peer`) are expensive in relational SQL and opaque in black-box models. A Property Graph with GDS 2.x provides native traversals, strong basket communities (`Q = 0.7050`), and auditable recommendations (collaborative Jaccard → `CO_PURCHASED` cross-sell → PageRank hub). | **Neo4j 5.26**, **Cypher**, **Neo4j GDS 2.x**, **Python 3.11**, **SQLite WAL**, **Rust (`portfolio_fast_core`, `orjson`)** | Rootless `Containerfile` + `compose.yaml` Neo4j 5 + APOC/GDS (**Docker** & **Podman**) |
-| **22** | [22-graphrag-neo4j](22-graphrag-neo4j/README.en.md) | ✅ Implemented (`23 passed`) | Answers complex multi-hop questions (2–3 hops) combining vector semantic search with a schema-validated knowledge graph, returning verifiable `[DOC-xxx#Cxx]` citations, safe abstention, and a Vector-Only vs Hybrid GraphRAG benchmark. | **Hybrid GraphRAG Architecture (OWASP LLM01/PII Guards → JSON-Schema Validated KG Extraction → Neo4j 5 Vector Index + Knowledge Graph → Hybrid Multi-Hop Retrieval + RRF → Citation-Grounded Synthesis)**. | Pure vector RAG achieved only `25.0%` on multi-hop queries vs **`100.0%` for Hybrid GraphRAG** (`100.0%` citation faithfulness and `100.0%` safe abstention), eliminating hallucinations across indirect entity chains. | **Neo4j 5.26 Vector Index**, **Cypher**, **Python 3.11**, **JSON Schema**, **SQLite WAL**, **Rust (`portfolio_fast_core`, `orjson`)** | Rootless `Containerfile` + `compose.yaml` Neo4j 5 Vector Index (**Docker** & **Podman**) |
-| **25** | [25-nlp-ticket-classification](25-nlp-ticket-classification/README.en.md) | ✅ Implemented (`27 passed`) | Classifies Spanish support tickets across 5 queues and 4 priorities with pre-model PII masking, `SHA-256` verification before `joblib.load`, dual confidence/margin gating, and an immutable SQLite WAL audit trail. | **Governed NLP Inference & Triage Pipeline (Validation + Dedup + Pre-ML PII Masking → TF-IDF + Calibrated Logistic Regression → Confidence/Margin Gate → Auto-Routing vs Human-in-the-Loop + WORM Audit)**. | Maximizes interpretability, low-latency CPU inference, calibrated probabilities (`100.0%` eval Macro-F1 and `0` PII terms in vocabulary), and safe deserialization (`CWE-502`), safely escalating ambiguous tickets to human reviewers. | **Python 3.11**, `scikit-learn`, `joblib` (`SHA-256`), **JSON Schema**, **SQLite WAL**, **Rust (`portfolio_fast_core`, `orjson`)** | Rootless `Containerfile` + `scripts/deploy_nlp.ps1` (**Docker** & **Podman**) |
-
----
-
-## Detailed Breakdown of Implemented Projects
-
-### 21. Neo4j Retail Graph Analytics ([EN](21-neo4j-retail-graph/README.en.md) | [ES](21-neo4j-retail-graph/README.md))
-- **Goal:** Model retail shopping baskets as an idempotent property graph (`Customer`, `Order`, `Product`, `Category`, `Store`) to power graph analytics and explainable personalized recommendations.
-- **Architecture Chosen:** *Graph Analytics Pipeline* with dual execution modes:
-  - **`GRAPH_MODE=memory`:** zero-cost deterministic local engine with full algorithmic parity (exact Jaccard, multi-pass Louvain, weighted PageRank, and 3-stage hybrid recommendations) + SQLite WAL run audit.
-  - **`GRAPH_MODE=neo4j`:** live `neo4j` Bolt/TLS driver (fail-fast without SDK/credentials) executing parameterized Cypher scripts (`cypher/01..04`), modern `gds.graph.project`, `gds.nodeSimilarity.write` (`JACCARD`), `gds.louvain.write`, `gds.pageRank.write`, and live 3-stage hybrid recommendations against Neo4j 5.26.
-- **Verified Quality, Security & Metrics:**
-  - **OWASP & PII Controls:** deterministic `SHA-256` email hashing (Rust-accelerated via `portfolio_fast_core`), email redaction in quarantine, **CWE-943** (Cypher Injection) prevention, **CWE-1236** CSV sanitization across all exports, **CWE-22** path containment, and hardened `compose.yaml` (`127.0.0.1`, `user: "7474:7474"`, `cap_drop: [ALL]`, `no-new-privileges:true`).
-  - **Verified Results:** **`20 passed` (`pytest -W error`, 0 warnings)**, **`10/10` static checks**, **`4` Louvain communities (`Q = 0.7050`)**, **100% Top-5 coverage** (`600` recommendations in `278.8 ms` across `1,200` orders / `120` customers).
-- **Primary CLI:** `retail-graph` (`--validate-graph`, `--orders 1200`, `--recommend CUST-0001`, `--top-k 5`, `--mode memory|neo4j`, `--json-summary`).
-
-### 22. Hybrid GraphRAG with Neo4j 5 ([EN](22-graphrag-neo4j/README.en.md) | [ES](22-graphrag-neo4j/README.md))
-- **Goal:** Answer multi-hop architecture, governance, and SRE runbook queries by combining cosine vector search with 1–3 hop traversals on a schema-validated Knowledge Graph, enforcing exact `[DOC-xxx#Cxx]` citations and safe abstention when evidence is missing.
-- **Architecture Chosen:** *Hybrid GraphRAG Architecture* with dual execution modes (`memory` deterministic local engine and live `neo4j` using `CREATE VECTOR INDEX`, `db.create.setNodeVectorProperty`, and `db.index.vector.queryNodes` + `RELATED_TO*1..N`) and query-guided RRF reranking.
-- **Verified Quality, Security & Metrics:**
-  - **OWASP LLM01 & CWE Controls:** Prompt Injection & Cypher Injection (`CWE-943`) quarantine, pre-chunking email/phone PII redaction, Rust-accelerated `SHA-256` author hashing, anti-SSRF (`CWE-918`) HTTPS enforcement for external LLMs, and hardened `compose.yaml` (`user: "7474:7474"`, `cap_drop: [ALL]`, `127.0.0.1`).
-  - **Verified Results:** **`23 passed` (`pytest -W error`, 0 warnings)**, **`10/10` static checks**, **Multi-Hop Recall `100.0%` vs `25.0%` (Vector-Only)**, **Overall Recall `100.0%` vs `40.0%`**, **Citation Faithfulness `100.0%`**, and **Abstention Accuracy `100.0%`** in `69.8 ms`.
-- **Primary CLI:** `graphrag-neo4j` (`--validate-graphrag`, `--evaluate`, `--ask "..."`, `--mode memory|neo4j`, `--max-hops 3`, `--json-summary`).
-
-### 25. NLP Ticket Classification & Governed Triage ([EN](25-nlp-ticket-classification/README.en.md) | [ES](25-nlp-ticket-classification/README.md))
-- **Goal:** Classify and prioritize Spanish support tickets across 5 operational queues (`facturacion_pagos`, `soporte_tecnico`, `acceso_seguridad`, `logistica_envios`, `cuenta_plan`) with zero PII leakage in model artifacts and safe human escalation for ambiguous cases.
-- **Architecture Chosen:** Leak-free *Governed NLP Inference & Triage Pipeline*: strict JSON Schema validation + dual deduplication (`ticket_id` + `content_sha256`) + pre-ML Spanish PII masking → `TfidfVectorizer` (1–2 grams) + `CalibratedClassifierCV(LogisticRegression)` → 0-PII vocabulary audit → `joblib` + `SHA-256` manifest (`CWE-502`) → dual Human-in-the-Loop gate (`confidence_threshold >= 0.62`, `min_class_margin >= 0.15`) → CWE-1236 sanitized CSV/JSON exports + immutable SQLite WAL audit (`BEFORE UPDATE` / `BEFORE DELETE` triggers).
-- **Verified Quality, Security & Metrics:**
-  - **OWASP & PII Controls:** masks emails, phone numbers, DNI/CUIT IDs, Luhn payment cards, and API/Bearer secrets before training/inference; enforces `SHA-256` verification prior to `joblib.load()` (`CWE-502`); Rust-accelerated `CWE-1236` CSV sanitization (`portfolio_fast_core`); `CWE-22` path containment; strict config bounds (`CWE-20`/`CWE-400`); and hardened deploy scripts (`CWE-78`).
-  - **Verified Results:** **`27 passed` (`pytest -W error`, 0 warnings)**, **`10/10` static checks**, **`100.00%` Macro-F1**, **`100.00%` Auto-Routed Accuracy**, **`0` PII terms in vocabulary (`1,077` tokens)**, **`558` PII entities masked**, and **automatic escalation of ambiguous tickets (`15/147`) to `manual_review_queue.csv`**.
-- **Primary CLI:** `nlp-ticket-triage` (`--validate-nlp`, `--train-size 600`, `--infer-size 150`, `--threshold 0.62`, `--min-margin 0.15`, `--predict "..."`, `--json-summary`).
+| # | Subfolder / Project | Level / Domain | Status | What It Builds | Architecture Used | Core Stack |
+| :-: | :--- | :---: | :---: | :--- | :--- | :--- |
+| **16** | [advanced/16-ecommerce-data-lake](advanced/16-ecommerce-data-lake/README.en.md) | Advanced (Cloud) | ✅ Implemented (`34 passed`) | E-commerce Data Lake writing partitioned Parquet (`snapshot`/`incremental`), Glue/Athena DDL, PII-safe quarantine, RBAC, WORM audit, and OWASP A01–A10 (`34 passed`). | **Serverless Data Lake (S3 Raw → Glue/PySpark → S3 Curated Parquet → Athena)**. | AWS S3, AWS Glue, PySpark, PyArrow/Parquet, Athena |
+| **17** | [advanced/17-iot-streaming](advanced/17-iot-streaming/README.en.md) | Advanced (Streaming) | ✅ Implemented (`27 passed`) | Deterministic 100-sensor IoT simulator with `(sensor, metric)` windows, Z-score variability floor, DLQ, Parquet, RBAC, and OWASP A01–A10 (`27 passed`). | **Serverless Event-Driven Streaming (Sensors → Kinesis → Lambda → S3 + SNS)**. | Amazon Kinesis, AWS Lambda, S3, SNS, PyArrow, Python |
+| **18** | [advanced/18-financial-warehouse](advanced/18-financial-warehouse/README.en.md) | Advanced (DW) | ✅ Implemented (`27 passed`) | Kimball financial DW with atomic journal replacement, per-entry SOX reconciliation, Redshift `COPY`/Spectrum, and OWASP A01–A10 (`27 passed`). | **Cloud Analytical DW (S3 → Redshift COPY → Star Schema → Spectrum/BI)**. | Amazon Redshift, S3, Spectrum, SQL, Decimal, Python |
+| **19** | [advanced/19-ml-feature-engineering](advanced/19-ml-feature-engineering/README.en.md) | Advanced (MLOps) | ✅ Implemented (`28 passed`) | Distributed RFM/temporal feature pipeline with `event_id` dedup, full-timestamp offline cuts, point-in-time joins, PSI drift, RBAC, and OWASP A01–A10 (`28 passed`). | **Distributed Feature Pipeline (S3 → EMR/Spark → SageMaker Feature Store → ML)**. | AWS EMR, Apache Spark, PySpark, SageMaker Feature Store, Parquet |
+| **20** | [advanced/20-enterprise-capstone](advanced/20-enterprise-capstone/README.en.md) | Advanced (Capstone) | ✅ Implemented (`35 passed`) | End-to-end platform with per-partition watermarks, strict integer quantities, Medallion Parquet, Deny-by-Default RBAC, WORM, SOC 2/ISO 27001/PCI-DSS, and OWASP A01–A10 (`35 passed`). | **Unified Enterprise Platform (Batch/Stream → Lakehouse → DW → BI + IaC/CI/CD)**. | AWS/Azure/GCP, Spark, Kafka, Airflow, dbt, Terraform |
+| **21** | [data-science/21-neo4j-retail-graph](data-science/21-neo4j-retail-graph/README.en.md) | Specialization (Graphs) | ✅ Implemented (`24 passed`) | Purchase graph modeling, strict ISO-4217 currency allowlist, hybrid Jaccard/Cross-Sell/PageRank recommendations, and Louvain communities (`24 passed`). | **Graph Analytics Pipeline (Idempotent ETL → Neo4j 5 → GDS Jaccard/Louvain/PageRank)**. | Neo4j 5, Cypher, Graph Data Science, Python, Rust |
+| **22** | [data-science/22-graphrag-neo4j](data-science/22-graphrag-neo4j/README.en.md) | Specialization (AI/Graphs) | ✅ Implemented (`26 passed`) | Multi-hop QA combining Neo4j 5 Vector Index and validated KG with symmetric evaluation (`chunk`/`entity`/`multihop` under identical `top_k`) (`26 passed`). | **Hybrid GraphRAG (Validated Extraction → Neo4j 5 Vector Index + KG → Multi-Hop Retrieval)**. | Neo4j 5 Vector Index, Cypher, Python, JSON Schema, Rust |
+| **23** | [snowflake/23-snowflake-elt](snowflake/23-snowflake-elt/README.en.md) | Semi-Senior (Cloud DW) | ✅ Implemented (`25 passed`) | Incremental Snowflake ELT (`STAGE`/`COPY INTO`, CDC Streams, Tasks DAG, non-object JSON quarantine, Dynamic Tables), Snowflake governance, RBAC, and OWASP A01–A10 (`25 passed`). | **Modern Cloud ELT (Stage → COPY INTO → Streams/Tasks → Quarantine + Dynamic Tables)**. | Snowflake, SQL, Python (`snowflake-connector-python`), Parquet |
+| **24** | [finanzas/24-market-risk-backtesting](finanzas/24-market-risk-backtesting/README.en.md) | Vertical (Finance) | ✅ Implemented (`54 passed`) | OHLCV price DQ, log returns, zero look-ahead VaR/CVaR, initial-wealth drawdown, Kupiec POF, Basel III / FRTB / BCBS 239 compliance, and OWASP A01–A10 (`54 passed`). | **Quant Risk & Backtesting Pipeline (Validation → Parquet Series → VaR/CVaR/Kupiec Engine)**. | Python, Pandas, NumPy, SciPy, PyArrow/Parquet, SQLite WAL |
+| **25** | [data-science/25-nlp-ticket-classification](data-science/25-nlp-ticket-classification/README.en.md) | Specialization (NLP) | ✅ Implemented (`32 passed`) | Spanish support ticket classifier with pre-ML PII masking, leakage-free global `group_stratified` split, SHA-256 verification (`CWE-502`), and WAL audit (`32 passed`). | **Governed NLP Pipeline (PII Masking → TF-IDF + Calibrated LogReg → Triage + WORM Audit)**. | Python, `scikit-learn`, `joblib`, JSON Schema, SQLite WAL, Rust |
+| **26** | [geoespacial/26-geospatial-pipeline](geoespacial/26-geospatial-pipeline/README.en.md) | Vertical (GIS) | ✅ Implemented (`54 passed`) | Geometry validation (`make_valid`), strict metric CRS (`meter`, `factor=1.0`), boundary-inclusive spatial join with deterministic tie-breaking, GeoParquet, and OWASP A01–A10 (`54 passed`). | **Spatial ETL Pipeline (CRS Validation → Reprojection → Spatial Join → GeoParquet)**. | GeoPandas, Shapely, `pyproj`, GeoParquet, SQLite WAL |
+| **27** | [energia/27-oil-gas-decline-curves](energia/27-oil-gas-decline-curves/README.en.md) | Vertical (Oil & Gas) | ✅ Implemented (`32 passed`) | Per-well Arps decline curves (`soft_l1` + AICc), calendar-month day validation & shut-in rate coherence, SPE-PRMS EUR (`P90`/`P50`/`P10`), and Parquet (`32 passed`). | **Reservoir Analytics & DCA Pipeline (ETL → Robust Arps `soft_l1` + AICc → SPE-PRMS EUR + WORM Audit)**. | Python, SciPy, NumPy, Pandas, PyArrow/Parquet, SQLite WAL, Rust |
+| **28** | [mineria/28-mining-grade-model](mineria/28-mining-grade-model/README.en.md) | Vertical (Mining) | ✅ Implemented (`57 passed`) | Strict QA/QC (collar depth bounds, mandatory controls, per-sample CRM bias, surveys), leakage-free per-fold LOOCV variogram refit, Kriging vs IDW, JORC/NI 43-101, and OWASP A01–A10 (`57 passed`). | **Geostatistical Modeling Pipeline (QA/QC → Variogram → Kriging/IDW → Grade-Tonnage)**. | Python, SciPy (`cKDTree`, `curve_fit`), NumPy, Pandas, Parquet |
+| **29** | [fabric/29-microsoft-fabric-lakehouse](fabric/29-microsoft-fabric-lakehouse/README.en.md) | Specialization (Fabric) | ✅ Implemented (`29 passed`) | Simple Medallion Lakehouse on Microsoft Fabric (OneLake `Files/raw/` → Bronze/Silver/Gold Delta V-Order → SQL Analytics Endpoint & Direct Lake) with atomic local engine + `manifest.json` and OWASP A01–A10 (`29 passed`). | **OneLake Medallion Lakehouse (Files/Raw → Bronze/Silver/Gold V-Order → SQL Endpoint & Direct Lake)**. | Microsoft Fabric, OneLake, PySpark, T-SQL, Direct Lake, PyArrow, SQLite WAL, Rust |
+| | **Extras Total (`16`–`29`)** | **14/14 active** | **✅ 497 passed** | **0 failures · 0 skipped · 0 warnings (`pytest -W error`) · 0 SAST/compliance findings · 14/14 `.ps1` valid AST** | **Rootless OCI Docker & Podman (`USER appuser`)** | **AWS · Azure/Fabric · Snowflake · Neo4j · GIS · Quant · Oil & Gas · Mining** |
 
 ---
 
-## Reproducibility with Docker and Podman
+## Folder Structure inside `projects/extras/`
 
-From any implemented project directory (e.g., `21-neo4j-retail-graph/`):
-
-```bash
-# Build rootless OCI image (swap podman for docker if using Docker)
-podman build -f Containerfile -t retail-graph:latest .
-
-# Run static architecture & security audit inside the non-root container (USER appuser)
-podman run --rm retail-graph:latest --validate-graph
-
-# Start Neo4j 5.26 + APOC + GDS bound strictly to 127.0.0.1 (requires NEO4J_AUTH)
-export NEO4J_AUTH="neo4j/YourStrongPass123!"
-podman compose -f compose.yaml up -d
+```text
+projects/extras/
+├── README.md
+├── README.en.md
+├── LICENSE
+├── advanced/          # 16–20 (✅): E-Commerce, IoT, Financial DW, ML Features, Capstone
+├── snowflake/         # 23 (✅): Incremental Snowflake ELT
+├── fabric/            # 29 (✅): Microsoft Fabric OneLake Medallion & Direct Lake
+├── data-science/      # 21 (✅), 22 (✅), 25 (✅): Neo4j Graph, GraphRAG, NLP Tickets
+├── finanzas/          # 24 (✅): Market Risk & Backtesting
+├── geoespacial/       # 26 (✅): GIS & GeoParquet
+├── energia/           # 27 (✅): Oil & Gas Decline Curves (Arps + SPE-PRMS EUR)
+└── mineria/           # 28 (✅): Geostatistics & Mining Grade Model
 ```
+
+- **Data Science Specialization Guide (`21`, `22`, `25`):** [English](data-science/README.en.md) | [Español](data-science/README.md) | [MIT License](data-science/LICENSE)
+- **Energy Vertical Guide (`27`):** [English](energia/README.en.md) | [Español](energia/README.md) | [MIT License](energia/LICENSE)
+
+---
+
+## Outputs & Possible Scenarios Quick Guide (`16`–`28`)
+
+Every project README includes a dedicated `## Pipeline Outputs & Possible Scenarios` section detailing exact generated files/tables, a real `--json-summary` payload, and all operational/error exit codes:
+
+| # | Primary Generated Outputs | Key States & Possible Scenarios | CLI Exit Codes |
+| :-: | :--- | :--- | :---: |
+| **16** | Hive Parquet (`year=YYYY/month=MM/orders.parquet`), DLQ Parquet, SQLite WAL + WORM catalog, `--json-summary` | `snapshot` (prunes stale partitions; empty = `0` rows) vs `incremental` (`order_id` merge), PII/CWE-1236 quarantine, `cloud` fail-closed block. | `0` OK · `1` error/fail-closed · `2` CLI |
+| **17** | Partitioned telemetry/alerts Parquet, DLQ, SQLite WAL WORM, `--json-summary` | `ROLLING_ZSCORE` alerts (incl. flatline jump via `METRIC_STD_FLOORS`), `(sensor_id, metric)` isolated windows, late events, SSRF block. | `0` OK · `1` error/fail-closed · `2` CLI |
+| **18** | Kimball SQLite WAL (`dim_*`, `fct_ledger_entries`), atomic Parquet, `JournalReconciliationReport`, `--json-summary` | Exact `0.00` global & per-`journal_id` reconciliation, atomic journal replacement with zero orphan lines, unbalanced entry quarantine. | `0` OK · `1` error/imbalance · `2` CLI |
+| **19** | Full-timestamp offline Parquet (`customer_rfm_YYYYMMDDTHHMMSS_ffffffZ.parquet`), Online SQLite WAL WORM, optional CSV, `--json-summary` | Intraday cuts (`02:00`/`03:00`) preserved without overwrite, `duplicate_events_dropped`, zero future leakage, PSI `STABLE` / `MODERATE` / `SIGNIFICANT`. | `0` OK · `1` error/fail-closed · `2` CLI |
+| **20** | Bronze/Silver/Gold Parquet, Kimball DW SQLite WAL WORM, FinOps/SLO report, `--json-summary` | SLO `HEALTHY` / `BREACHED` / `NO_DATA`, per-partition watermarks (consolidated `min`), non-int/`bool` quantities to DLQ, Luhn PAN & RBAC blocks. | `0` OK · `1` error/RBAC · `2` CLI |
+| **21** | Sanitized CSVs (`recommendations.csv`, `communities.csv`, `quarantine.csv`), `graph_metrics.json`, SQLite WORM, Neo4j 5 graph | `memory` vs `neo4j` (GDS or pure-Cypher fallback), `"USDX"` ISO-4217 quarantine, 3-stage hybrid cascade (incl. cold-start), `num_customers=0` rejected. | `0` OK · `1` error |
+| **22** | `evaluation_report.csv` (13 cols), `kg_triples.csv`, `graphrag_summary.json`, `graphrag_quarantine.csv`, SQLite WORM, Neo4j 5 Vector + KG | `ANSWERED` with faithful citations vs `INSUFFICIENT_EVIDENCE`, symmetric Vector vs Hybrid eval (`chunk`/`entity`/`multihop` at identical `top_k`), OWASP LLM01 block. | `0` OK · `1` error |
+| **23** | Atomic Silver/Gold Parquet, SQLite WAL (Stage, Raw, CDC Stream, Silver, Dynamic Table, Quarantine, WORM), `--json-summary` | `COPY INTO` quarantining `JSON_NOT_OBJECT` / `MALFORMED_JSON` / Luhn PAN while loading valid rows, idempotent CDC rerun (`0` changes), `cloud` fail-closed. | `0` OK · `1` error/fail-closed · `2` CLI |
+| **24** | `market_risk_backtest.parquet`, `backtest_summary.csv`, `price_quarantine.csv`, `market_risk_summary.json`, SQLite WAL WORM | Basel III `GREEN` / `YELLOW` / `RED`, Kupiec POF `ACCEPT_MODEL` / `REJECT_MODEL`, initial-wealth `1.0` drawdown, `>35%` corporate-action spikes flagged. | `0` OK · `1` error/params |
+| **25** | `ticket_classifier.json` + `model_manifest.json` (`SHA-256`, zero pickle), `triage_predictions.csv`, `nlp_summary.json`, SQLite WAL WORM | `auto_routed` vs `manual_review` (HITL gate), leakage-free global `group_stratified` split, `CWE-502` rejection on tampered artifact or `.pkl`/`.joblib`. | `0` OK · `1` error |
+| **26** | `coverage_incidents.geoparquet`, `district_coverage_summary.csv`, `spatial_quarantine.csv`, `geospatial_summary.json`, SQLite WAL WORM | `make_valid` geometry repair vs quarantine, boundary-inclusive `intersects` spatial join with `(incident_id, district_id)` tie-break, non-metric CRS (`EPSG:2263`) rejected. | `0` OK · `1` error/invalid CRS |
+| **27** | `well_forecasts.parquet`, `dca_well_summary.csv`, `dca_alerts.csv`, `dca_quarantine.csv`, `dca_summary.json`, SQLite WAL WORM / PostgreSQL 16 | AICc Exponential vs Modified Hyperbolic selection, `P90 < P50 < P10` EUR, valid shut-in (`days=0, rates=0`) vs `ZERO_DAYS_POSITIVE_RATE` & calendar-month quarantine. | `0` OK · `1` error |
+| **28** | `block_model_3d.parquet`, `grade_tonnage_curve.csv`, `qaqc_quarantine.csv`, `mining_summary.json`, SQLite WAL WORM | QA/QC `PASS` / `FAIL` (mean or individual CRM bias `>10%`) / `INSUFFICIENT_EVIDENCE` (0 controls), `ASSAY_EXCEEDS_COLLAR_DEPTH`, leakage-free LOOCV Kriging vs IDW. | `0` OK · `1` error |
+| **29** | `Tables/silver_sales_vN.parquet`, `Tables/gold_daily_sales_vN.parquet`, `Tables/manifest.json`, `sales_quarantine.csv`, `fabric_sql_endpoint.db` (WORM), `--json-summary` | Idempotent OneLake Medallion (`reconciliation_delta == 0.0`), atomic rollback on Gold failure keeping `manifest.json` consistent, fail-closed `EXECUTION_MODE=fabric` & RBAC. | `0` OK · `1` error/RBAC · `2` CLI |
+
+---
+
+## Governance, Regulatory Compliance & OWASP Top 10 (2021) Security
+
+All 9 advanced and vertical projects (`16`–`20`, `23`, `24`, `26`, `28`) provide **architecture documentation with trust-boundary diagrams + 4 ADRs**, a **domain-specific regulatory compliance matrix**, and test-verified controls in `src/*/security.py` + `tests/test_security.py` covering **OWASP Top 10 (2021) A01–A10**:
+
+| OWASP Category / Framework | Verified Controls in Code & Tests (`16`–`20`, `23`, `24`, `26`, `28`) |
+| :--- | :--- |
+| **A01 · Broken Access Control (`CWE-22`, `CWE-59`, `CWE-285`)** | Domain Deny-by-Default RBAC (`RBAC_POLICY` + `authorize_action`), strict `safe_subpath` containment (`is_relative_to`), and cumulative symlink escape rejection (`is_symlink`). |
+| **A02 · Cryptographic Failures (`CWE-319`, `CWE-798`)** | `SHA-256` PII pseudonymization, Luhn anti-PAN blocking & quarantine/DLQ redaction (`redact_pii_text`), `scan_for_secrets`, and KMS/TLS 1.2+ in Terraform/Cloud blueprints. |
+| **A03 · Injection (`CWE-78`, `CWE-89`, `CWE-1236`)** | Parameterized SQL + `validate_sql_identifier`, CSV formula injection neutralization (`sanitize_csv_value` with Rust/Python parity), PowerShell `[ValidatePattern]` on all `.ps1` scripts. |
+| **A04–A07 · Design, Config, Components & Auth** | Strict domain contracts (exact `Decimal`, zero data leakage / zero look-ahead, fail-closed `cloud` mode), rootless OCI `Containerfile` (`USER appuser`, `--read-only`, `--cap-drop ALL`), least-privilege IAM/OIDC. |
+| **A08 · Software & Data Integrity (`CWE-208`)** | Atomic Parquet/GeoParquet writes (unique `.tmp` + readback + OS kernel lock `msvcrt`/`fcntl`), constant-time `verify_file_sha256` (`hmac.compare_digest`). |
+| **A09 · Security Logging & Monitoring (`CWE-117`)** | Structured UTC `stderr` logging, CRLF log-forging neutralization (`sanitize_log_text`), and immutable **SQLite WAL WORM** audit triggers (`BEFORE UPDATE` / `BEFORE DELETE -> ABORT`). |
+| **A10 · SSRF (`CWE-918`)** | `validate_outbound_url` enforces HTTPS-only, rejects embedded userinfo, `localhost`/`.internal`/`.local`, private/loopback/metadata IPs (`169.254.169.254`), and DNS rebinding. |
+| **Regulatory Frameworks** | **GDPR** (`16`, `19`, `20`, `23`, `24`, `26`, `28`), **PCI-DSS v4.0** (`16`, `18`, `19`, `20`, `23`, `24`), **IEC 62443 / NIST 800-82 / SOC 2** (`17`, `20`), **SOX 404** (`18`), **EU AI Act / NIST AI RMF** (`19`), **ISO 27001** (`20`), **Snowflake Governance** (`23`), **Basel III / FRTB / BCBS 239 / SR 11-7** (`24`), **ISO 19115 / OGC** (`26`), **JORC 2012 / NI 43-101** (`28`). |
 
 ---
 
@@ -85,4 +132,4 @@ podman compose -f compose.yaml up -d
 
 - **Author & Maintainer:** **Lucho** ([@luchoxiii](https://github.com/luchoxiii))
 - **Official Repository:** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
-- **License:** All projects and documentation in this directory are published under the authorship, supervision, and license of the **luchoxiii/Data-Engineering** repository (**[MIT License](LICENSE)** — `Copyright (c) 2026 Lucho (@luchoxiii)`). Any use, redistribution, or modification must retain this attribution and comply with the MIT license terms.
+- **License:** All projects in this directory are published under the authorship, supervision, and license of the **luchoxiii/Data-Engineering** repository (**[MIT License](LICENSE)** — `Copyright (c) 2026 Lucho (@luchoxiii)`).
