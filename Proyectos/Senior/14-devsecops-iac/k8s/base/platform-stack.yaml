@@ -1,0 +1,115 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data-platform
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: data-pipeline-runner
+  namespace: data-platform
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: data-pipeline-least-privilege
+  namespace: data-platform
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: data-pipeline-least-privilege-binding
+  namespace: data-platform
+subjects:
+  - kind: ServiceAccount
+    name: data-pipeline-runner
+    namespace: data-platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: data-pipeline-least-privilege
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: data-platform
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: UDP
+          port: 53
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-platform-worker
+  namespace: data-platform
+  labels:
+    app: data-platform-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: data-platform-worker
+  template:
+    metadata:
+      labels:
+        app: data-platform-worker
+    spec:
+      serviceAccountName: data-pipeline-runner
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/luchoxiii/devsecops-iac:0.1.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          env:
+            - name: TARGET_ENV
+              value: "dev"
+            - name: PIPELINE_SECRET_REF
+              valueFrom:
+                secretKeyRef:
+                  name: data-platform-runtime-secret
+                  key: runtime-config
+          volumeMounts:
+            - name: tmp-scratch
+              mountPath: /tmp
+      volumes:
+        - name: tmp-scratch
+          emptyDir:
+            sizeLimit: 64Mi

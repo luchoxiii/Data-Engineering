@@ -1,0 +1,43 @@
+version: "1.0"
+policy_suite: devsecops_iac_enterprise
+fail_on_severities:
+  - CRITICAL
+  - HIGH
+
+rules:
+  - id: TF-001
+    target: terraform_backend
+    severity: CRITICAL
+    description: "Todos los ambientes Terraform deben usar backend remoto cifrado (encrypt=true) y state locking (dynamodb_table)."
+  - id: TF-002
+    target: terraform_storage
+    severity: CRITICAL
+    description: "El almacenamiento Data Lake debe bloquear acceso público, exigir TLS (aws:SecureTransport=false -> Deny), habilitar versionado y cifrado KMS."
+  - id: TF-003
+    target: terraform_kms
+    severity: HIGH
+    description: "Las llaves KMS deben tener rotación automática habilitada (enable_key_rotation = true) y políticas IAM sin wildcard (*)."
+  - id: TF-004
+    target: terraform_network
+    severity: CRITICAL
+    description: "Ningún módulo Terraform puede exponer puertos de administración o datos a 0.0.0.0/0."
+  - id: K8S-001
+    target: kubernetes_pod_security
+    severity: CRITICAL
+    description: "Los Pods Kubernetes deben ejecutarse non-root (runAsNonRoot: true), readOnlyRootFilesystem: true, allowPrivilegeEscalation: false y capabilities.drop: [ALL]."
+  - id: K8S-002
+    target: kubernetes_network_policy
+    severity: HIGH
+    description: "El namespace debe aplicar NetworkPolicy default-deny-all y PodSecurity restricted."
+  - id: K8S-003
+    target: kubernetes_image_pinning
+    severity: HIGH
+    description: "Las imágenes de contenedor en Kubernetes no deben usar el tag mutable :latest."
+  - id: CI-001
+    target: github_actions
+    severity: CRITICAL
+    description: "Los workflows GitOps deben autenticar mediante OIDC (id-token: write), incluir SAST/SCA y exigir aprobación manual en ambiente prod."
+  - id: SEC-001
+    target: repository_secrets
+    severity: CRITICAL
+    description: "Cero credenciales, claves privadas o tokens cloud hardcodeados en Terraform, Kubernetes, YAML o Python."

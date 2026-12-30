@@ -1,0 +1,2 @@
+[console_scripts]
+devsecops-iac = devsecops_iac.pipeline:main

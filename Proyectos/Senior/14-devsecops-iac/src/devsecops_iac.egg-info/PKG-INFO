@@ -1,0 +1,130 @@
+Metadata-Version: 2.4
+Name: devsecops-iac
+Version: 0.1.0
+Summary: Plataforma DevSecOps & GitOps IaC multi-ambiente (dev/staging/prod): Terraform modular con estado remoto bloqueado, Kubernetes endurecido, Policy-as-Code SAST/SCA, detección de drift, aprobación de producción y rollback auditable.
+Author-email: "Lucho (@luchoxiii)" <146376201+luchoxiii@users.noreply.github.com>
+License-Expression: MIT
+Project-URL: Homepage, https://github.com/luchoxiii/Data-Engineering
+Project-URL: Repository, https://github.com/luchoxiii/Data-Engineering
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: python-dotenv<2.0.0,>=1.0.1
+Requires-Dist: PyYAML<7.0.0,>=6.0.1
+Provides-Extra: dev
+Requires-Dist: pytest<10.0.0,>=8.3.0; extra == "dev"
+
+# Proyecto 14 — DevSecOps & GitOps IaC Multi-Ambiente (Nivel Senior)
+
+> **Autor:** Lucho (`@luchoxiii`) — [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)  
+> **Licencia:** MIT License (`LICENSE`)  
+> **English documentation:** [README.en.md](README.en.md)
+
+Plataforma **DevSecOps & GitOps Infrastructure-as-Code (IaC)** reproducible para entornos de ingeniería de datos multi-ambiente (`dev`, `staging`, `prod`). Integra módulos Terraform endurecidos con estado remoto cifrado y state locking, manifiestos Kubernetes con *Pod Security Admission* `restricted` y `NetworkPolicy` *default-deny*, pipeline CI/CD GitHub Actions con OIDC + Trivy + aprobación manual para producción, motor **Policy-as-Code** en Python, detector de **drift** SHA-256, planes de **rollback** determinísticos y bitácora de auditoría **WORM** en SQLite WAL.
+
+---
+
+## Tipo de arquitectura
+
+Se implementa una arquitectura **GitOps + Shift-Left DevSecOps Multi-Ambiente con Policy-as-Code y Auditoría WORM**:
+
+```mermaid
+flowchart LR
+    DEV["PR / Git Commit<br/>(Terraform + Kustomize)"] --> CI["GitHub Actions OIDC<br/>(Policy-as-Code + Trivy + pytest)"]
+    CI --> SCAN["Escáner IaC / K8s / Secretos<br/>(TF-001..004, K8S-001..003, SEC-001)"]
+    SCAN -- "Falla CRITICAL/HIGH" --> BLOCK["BLOCKED_POLICY<br/>(Merge / Apply bloqueado)"]
+    SCAN -- "Aprobado" --> DRIFT["Motor de Drift SHA-256<br/>(ADDED / MODIFIED / REMOVED)"]
+    DRIFT --> GATE{"¿Ambiente prod<br/>con ticket CHG/APR?"}
+    GATE -- "No" --> NOAPR["BLOCKED_APPROVAL"]
+    GATE -- "Sí / dev / staging" --> APPLY["Plan / Apply + Rollback Snapshot"]
+    APPLY --> WORM["SQLite WAL WORM Audit<br/>(deployment_runs inmutable)"]
+    APPLY --> REP["Reportes CSV (CWE-1236)<br/>+ JSON Summary"]
+```
+
+### ¿Por qué esta arquitectura?
+- **Prevención antes del despliegue (*Shift-Left*):** Ningún bucket S3 público, CIDR `0.0.0.0/0`, contenedor `root` / `:latest` o secreto hardcodeado puede llegar a producción.
+- **Aislamiento de estado por ambiente:** `dev`, `staging` y `prod` mantienen backends S3 independientes con cifrado KMS y bloqueo en DynamoDB para eliminar corrupción de estado concurrente.
+- **Trazabilidad forense y recuperación rápida:** Cada `apply` genera un snapshot criptográfico (`plan_sha256`) y registra la corrida en una bitácora WORM inmutable, permitiendo calcular planes de rollback determinísticos.
+- **Aceleración opcional en Rust:** Utiliza `portfolio_fast_core` (PyO3) para sanitización masiva CSV (CWE-1236) y hashing SHA-256, con *fallback* automático y transparente a Python puro.
+
+---
+
+## Estructura del proyecto
+
+```text
+14-devsecops-iac/
+├── .github/workflows/devsecops-iac.yml   # CI/CD con OIDC, Policy-as-Code, Trivy y gate prod
+├── Containerfile                         # Imagen OCI rootless (USER appuser, FQDN Python 3.11)
+├── docs/DEVSECOPS_AND_ROLLBACK_RUNBOOK.md
+├── k8s/
+│   ├── base/platform-stack.yaml          # Namespace restricted, Deployment hardened, NetworkPolicy
+│   └── overlays/{dev,staging,prod}/kustomization.yaml
+├── policies/iac_security_rules.yaml      # Catálogo declarativo Policy-as-Code
+├── scripts/deploy_iac.ps1                # Script PowerShell endurecido (Set-StrictMode, ValidatePattern)
+├── src/devsecops_iac/
+│   ├── config.py                         # Validación estricta CWE-20 de ambiente y tickets CHG/APR
+│   ├── drift_engine.py                   # Manifiesto SHA-256, drift, gate prod, rollback y SQLite WORM
+│   ├── iac_scanner.py                    # Auditoría Policy-as-Code (Terraform, K8s, CI, Containerfile, AST, secretos)
+│   ├── logger.py                         # Logging estructurado con niveles por variable de entorno
+│   ├── pipeline.py                       # CLI `devsecops-iac`
+│   └── security.py                       # CWE-22, CWE-1236, detección de secretos y puente Rust opcional
+├── terraform/
+│   ├── environments/{dev,staging,prod}/{backend.tf,main.tf}
+│   └── modules/{data_lake_storage,secrets_and_kms}/{main.tf,variables.tf,outputs.tf}
+└── tests/
+    ├── test_devsecops_iac.py             # Pruebas end-to-end: scanner, drift, gate prod, rollback, WORM
+    └── test_security.py                  # Pruebas OWASP: CWE-22, CWE-1236, secretos, fail-closed cloud
+```
+
+---
+
+## Ejecución local rápida
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+# 1. Auditoría completa Policy-as-Code
+.\.venv\Scripts\devsecops-iac.exe --validate-devsecops --json-summary
+
+# 2. Plan en dev y apply con creación de rollback snapshot
+.\.venv\Scripts\devsecops-iac.exe --env dev --action plan --json-summary
+.\.venv\Scripts\devsecops-iac.exe --env dev --action apply --json-summary
+
+# 3. Gate de producción (bloquea sin ticket; aprueba con CHG-202601)
+.\.venv\Scripts\devsecops-iac.exe --env prod --action apply --approval-ticket CHG-202601 --json-summary
+
+# 4. Ejecutar suite de pruebas (cero warnings)
+.\.venv\Scripts\pytest.exe -q -W error
+```
+
+---
+
+## Reproducibilidad en Docker y Podman (OCI Rootless)
+
+```bash
+# Con Docker
+docker build -t luchoxiii/devsecops-iac:1.0.0 -f Containerfile .
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$(pwd)/data:/app/data" luchoxiii/devsecops-iac:1.0.0 --validate-devsecops --json-summary
+
+# Con Podman (rootless nativo)
+podman build -t luchoxiii/devsecops-iac:1.0.0 -f Containerfile .
+podman run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$(pwd)/data:/app/data:Z" luchoxiii/devsecops-iac:1.0.0 --env dev --action plan --json-summary
+```
+
+---
+
+## Despliegue y carga en la nube
+
+El proyecto soporta ejecución controlada en AWS / EKS (y adaptación a GCP/Azure vía Terraform providers) sin almacenar credenciales estáticas:
+
+1. **Autenticación efímera OIDC:** Configurar el rol IAM de confianza OIDC en GitHub Actions (`AWS_OIDC_ROLE_ARN` en GitHub Secrets) y el Environment protegido `prod` con revisores obligatorios.
+2. **Backend remoto Terraform:** Aprovisionar previamente el bucket S3 cifrado con KMS (`TF_STATE_BUCKET`) y la tabla DynamoDB de locking (`TF_STATE_LOCK_TABLE`) configurados en `.env.example`.
+3. **Despliegue asistido desde PowerShell (con validación anti CWE-78 y modo `-DryRun`):**
+   ```powershell
+   .\scripts\deploy_iac.ps1 -Environment staging -Action plan -DryRun
+   .\scripts\deploy_iac.ps1 -Environment prod -Action apply -ApprovalTicket CHG-202601
+   ```
+4. **Política *fail-closed*:** Si `EXECUTION_MODE=cloud`, el motor Python rechaza cualquier simulación local silenciosa para garantizar que los cambios en infraestructura real pasen únicamente por Terraform/kubectl/CI-CD auditados.
+5. **Runbook operativo:** Consultar [docs/DEVSECOPS_AND_ROLLBACK_RUNBOOK.md](docs/DEVSECOPS_AND_ROLLBACK_RUNBOOK.md) para el procedimiento completo de reversión y gestión de drift.

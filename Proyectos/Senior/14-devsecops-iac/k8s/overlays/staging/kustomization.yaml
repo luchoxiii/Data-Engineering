@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: data-platform-staging
+resources:
+  - ../../base/platform-stack.yaml
+labels:
+  - includeSelectors: false
+    pairs:
+      environment: staging
+replicas:
+  - name: data-platform-worker
+    count: 2
+patches:
+  - target:
+      kind: Deployment
+      name: data-platform-worker
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: staging
