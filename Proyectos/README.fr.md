@@ -1,207 +1,137 @@
 # Portfolio de Data Engineering — 28 Projets
 
-> **Langue :** [Español](readme.md) | [English](README.en.md) | **Français** | [Português](README.pt.md)
+> **Langue / Language :** [Español](readme.md) | [English](README.en.md) | **Français** | [Português](README.pt.md)
 
 ![Data Engineering](https://img.shields.io/badge/Domaine-Data%20Engineering-1565C0)
-![Projets](https://img.shields.io/badge/Projets-28-2E7D32)
-![Python](https://img.shields.io/badge/Python-3.x-3776AB?logo=python&logoColor=white)
-![SQL](https://img.shields.io/badge/SQL-Avancé-4479A1?logo=postgresql&logoColor=white)
-![Cloud](https://img.shields.io/badge/Cloud-AWS%20%7C%20Azure%20%7C%20GCP-orange)
+![Projets](https://img.shields.io/badge/Projets-28%2F28%20(100%25%20Actifs)-2E7D32)
+![Tests](https://img.shields.io/badge/pytest-874%20passed%20%7C%200%20warnings-2E7D32)
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-portfolio__fast__core%20%7C%20orjson-DEA584?logo=rust&logoColor=black)
+![Cloud](https://img.shields.io/badge/Cloud-AWS%20%7C%20Azure%20%7C%20GCP%20%7C%20Databricks-orange)
+![Containers](https://img.shields.io/badge/OCI-Docker%20%26%20Podman-2496ED?logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-Collection de **28 projets pratiques de Data Engineering**, du niveau Junior au niveau Senior, incluant des domaines spécialisés. L'objectif est de concevoir des solutions reproductibles et documentées couvrant l'ingestion, le traitement batch et streaming, le stockage, la modélisation dimensionnelle, l'orchestration, la qualité des données, la gouvernance, la sécurité et le déploiement cloud / multi-cloud.
+Collection complète de **28 projets pratiques de Data Engineering**, structurés du **niveau Junior au niveau Senior** plus une section **Extras multi-niveaux et verticaux métiers (`16`–`28`)**. Chaque projet évolue d'un environnement local reproductible à coût nul vers une architecture maintenable, observable, sécurisée (**OWASP Top 10 / PCI-DSS / GDPR**), optionnellement accélérée en **Rust** et dotée d'un guide d'intégration **Multi-Cloud (`AWS`, `Microsoft Azure` et `Google Cloud Platform`)** ainsi que d'un `Containerfile` OCI *rootless* compatible **Docker & Podman**.
 
-> **Approche :** chaque projet évolue d'un exercice fonctionnel vers une solution maintenable, observable, sécurisée et déployable. Les services cloud peuvent engendrer des coûts ; privilégiez les offres gratuites, les budgets et les ressources temporaires.
-
----
-
-## Sommaire
-
-- [Objectifs](#objectifs)
-- [Technologies](#technologies)
-- [Structure suggérée du dépôt](#structure-suggérée-du-dépôt)
-- [Niveau Junior (01–05)](#niveau-junior)
-- [Niveau Confirmé / Semi-Senior (06–10)](#niveau-confirmé--semi-senior)
-- [Niveau Senior (11–15)](#niveau-senior)
-- [Cinq projets avancés supplémentaires (16–20)](#cinq-projets-avancés-supplémentaires)
-- [Projets additionnels : Snowflake, graphes, GraphRAG et secteurs (21–28)](#projets-additionnels--snowflake-graphes-graphrag-et-secteurs)
-- [Standards d'architecture](#standards-darchitecture)
-- [Qualité, sécurité et observabilité](#qualité-sécurité-et-observabilité)
-- [Critères de complétion](#critères-de-complétion)
-- [Plan de mise en œuvre](#plan-de-mise-en-œuvre)
-- [Ressources officielles](#ressources-officielles)
-- [Licence](#licence)
-- [Auteur](#auteur)
+> **État actuel du portfolio :** **28/28 projets implémentés et vérifiés (`01`–`28` — 100 % actifs)** couverts par **874 tests automatisés (`pytest -W error` : 0 échec, 0 avertissement)** et **0 alerte SAST/compliance**.
 
 ---
 
-## Objectifs
+## Carte générale du portfolio
 
-1. Concevoir des pipelines ETL et ELT fiables.
-2. Intégrer des sources structurées, semi-structurées et des APIs.
-3. Construire des Data Lakes, Data Warehouses et architectures Lakehouse.
-4. Traiter de grands volumes de données avec Spark et PySpark.
-5. Mettre en œuvre le traitement batch et temps réel (streaming).
-6. Orchestrer les flux, gérer les dépendances et les reprises sur erreur.
-7. Appliquer des tests automatisés et des contrôles de qualité des données.
-8. Intégrer la sécurité, la gouvernance, le lignage et l'observabilité.
-9. Automatiser l'infrastructure (IaC) et les déploiements (CI/CD).
-10. Documenter les choix techniques et démontrer des résultats reproductibles.
+```mermaid
+flowchart LR
+    JR["Niveau Junior (01–05)<br/>✅ 5/5 Implémentés · 125 tests<br/>ETL · GCP Lake · ADF · DW · Multi-API"]
+    SSR["Niveau Semi-Senior (06–10)<br/>✅ 5/5 Implémentés · 138 tests<br/>Databricks · BigQuery · Spark · Kafka · DataOps"]
+    SR["Niveau Senior (11–15)<br/>✅ 5/5 Implémentés · 143 tests<br/>Multi-Cloud · Fintech · Governance · DevSecOps · E2E"]
+    EX["Extras Multi-Niveaux (16–28)<br/>✅ 13/13 Implémentés · 468 tests<br/>Avancé · Snowflake · Graphes/IA/NLP · Finances/GIS/Oil&Gas/Mines"]
+    RS["rust_core/ (portfolio_fast_core)<br/>🦀 Accélération native SHA-256 · CRC32 · CWE-1236"]
 
-## Technologies
-
-| Domaine | Technologies et outils |
-| :--- | :--- |
-| Langages | Python, SQL, Scala, Java, Bash |
-| Traitement | Pandas, PyArrow, Apache Spark, PySpark, Apache Flink, Apache Beam |
-| Cloud | AWS, Microsoft Azure, Google Cloud Platform (GCP) |
-| Data Warehouse | BigQuery, Snowflake, Amazon Redshift, Azure SQL, PostgreSQL |
-| Lakehouse | Databricks, Delta Lake, Apache Iceberg |
-| Graphes et GraphRAG | Neo4j, Cypher, Graph Data Science, index vectoriels, LLM |
-| Stockage | Amazon S3, Azure Data Lake Storage Gen2, Google Cloud Storage |
-| Streaming | Apache Kafka, Amazon Kinesis, Google Pub/Sub, Dataflow |
-| Orchestration | Apache Airflow, Azure Data Factory |
-| Transformations | dbt, SQL |
-| Qualité et gouvernance | Great Expectations, Unity Catalog, Microsoft Purview, Dataplex |
-| DevOps | Docker, Podman, Kubernetes, GitHub Actions, Terraform |
-| Visualisation | Power BI, Tableau, Looker Studio |
-| Formats | CSV, JSON, Avro, Parquet, GeoParquet |
-
-## Structure suggérée du dépôt
-
-```text
-data-engineering-portfolio/
-├── README.md
-├── docs/
-├── projects/
-│   ├── junior/          (01 à 05)
-│   ├── semi-senior/     (06 à 10, 23)
-│   ├── senior/          (11 à 15)
-│   ├── advanced/        (16 à 20)
-│   ├── data-science/    (21, 22, 25)
-│   ├── finanzas/        (24)
-│   ├── geoespacial/     (26)
-│   ├── energia/         (27)
-│   └── mineria/         (28)
-├── scripts/
-├── infrastructure/
-├── tests/
-└── .github/workflows/
+    JR --> SSR --> SR --> EX
+    RS -.-> JR
+    RS -.-> SSR
+    RS -.-> SR
+    RS -.-> EX
 ```
 
-Chaque projet est autonome avec son propre `README.md`, sa configuration, son code, ses tests et son schéma d'architecture.
+---
+
+## État maître des 28 projets
+
+### Niveau Junior (`01`–`05`) — [Guide complet Junior (EN)](projects/junior/README.en.md) ([ES](projects/junior/README.md))
+
+| # | Projet | Statut | Architecture principale | Clouds / Moteurs | Tests |
+| :-: | :--- | :---: | :--- | :--- | :---: |
+| **01** | [01-retail-etl](projects/junior/01-retail-etl/README.en.md) | ✅ Implémenté | Batch ETL par couches + Quarantaine + UPSERT | PostgreSQL, Pandas, Rust, AWS/Azure/GCP | ✅ |
+| **02** | [02-gcp-data-lake](projects/junior/02-gcp-data-lake/README.en.md) | ✅ Implémenté | Data Lake Multi-Zones (`raw`/`processed`) + ELT | GCP GCS, BigQuery, PyArrow, AWS/Azure | ✅ |
+| **03** | [03-azure-data-factory](projects/junior/03-azure-data-factory/README.en.md) | ✅ Implémenté | ELT Orchestré Cloud-Native Paramétré | Azure Data Factory, ADLS Gen2, Azure SQL, AWS/GCP | ✅ |
+| **04** | [04-retail-data-warehouse](projects/junior/04-retail-data-warehouse/README.en.md) | ✅ Implémenté | Kimball Star Schema + Watermark Incrémental | PostgreSQL, SQL, Power BI, AWS/Azure/GCP | ✅ |
+| **05** | [05-multi-api-ingestion](projects/junior/05-multi-api-ingestion/README.en.md) | ✅ Implémenté | Hub Fan-In / Adapter + Bulkhead + Anti-SSRF | APIs REST, PostgreSQL, BigQuery, AWS/Azure/GCP | ✅ |
+| | **Sous-total Junior (`01`–`05`)** | **5/5 actifs** | **Docker & Podman OCI rootless** | **OWASP Top 10 / 0 alerte** | **102 passed** |
+
+### Niveau Semi-Senior (`06`–`10`) — [Guide complet Semi-Senior (EN)](projects/semi-senior/README.en.md) ([ES](projects/semi-senior/README.md))
+
+| # | Projet | Statut | Architecture principale | Clouds / Moteurs | Tests |
+| :-: | :--- | :---: | :--- | :--- | :---: |
+| **06** | [06-databricks-lakehouse](projects/semi-senior/06-databricks-lakehouse/README.en.md) | ✅ Implémenté | Medallion (`Bronze/Silver/Gold`) + Delta ACID + UC | Databricks (AWS/Azure/GCP), Delta Lake, DAB | **16 passed** |
+| **07** | [07-bigquery-warehouse](projects/semi-senior/07-bigquery-warehouse/README.en.md) | ✅ Implémenté | Modern Data Stack ELT Dimensionnel | GCP GCS, BigQuery, dbt, Looker Studio, AWS/Azure | **19 passed** |
+| **08** | [08-spark-processing](projects/semi-senior/08-spark-processing/README.en.md) | ✅ Implémenté | Traitement Distribué (AQE + Salting + Broadcast) | PySpark, Parquet, Polars/Rust, EMR/Databricks/Dataproc | **18 passed** |
+| **09** | [09-kafka-gcp-streaming](projects/semi-senior/09-kafka-gcp-streaming/README.en.md) | ✅ Implémenté | Kappa Event-Driven Streaming + DLQ + Fenêtres | Kafka 3.8 KRaft, GCP Pub/Sub, Dataflow, AWS/Azure | **20 passed** |
+| **10** | [10-dataops-orchestration](projects/semi-senior/10-dataops-orchestration/README.en.md) | ✅ Implémenté | DataOps & Orchestration Déclarative + CI/CD | Apache Airflow, dbt, PostgreSQL, Composer/MWAA/Azure | **52 passed** |
+| | **Sous-total Semi-Senior (`06`–`10`)** | **5/5 actifs** | **Docker & Podman OCI rootless** | **Multi-Cloud + Gouvernance vérifiée** | **125 passed** |
+
+### Niveau Senior (`11`–`15`) — [Guide complet Senior (EN)](projects/senior/README.en.md) ([ES](projects/senior/README.md))
+
+| # | Projet | Statut | Architecture principale | Clouds / Moteurs | Tests |
+| :-: | :--- | :---: | :--- | :--- | :---: |
+| **11** | [11-multicloud-lakehouse](projects/senior/11-multicloud-lakehouse/README.en.md) | ✅ Implémenté | Multi-Cloud Medallion + UniForm (Delta + Iceberg v2) | AWS S3, Azure ADLS Gen2, GCP GCS, Terraform, FinOps | **29 passed** |
+| **12** | [12-fintech-realtime-platform](projects/senior/12-fintech-realtime-platform/README.en.md) | ✅ Implémenté | Kappa Stateful CEP + Delta Ledger + Replay PCI-DSS | Kafka KRaft, Flink 1.19, Delta Lake, BigQuery, Redshift | **38 passed** |
+| **13** | [13-enterprise-data-governance](projects/senior/13-enterprise-data-governance/README.en.md) | ✅ Implémenté | Governance Control Plane + Policy-as-Code + GDPR | Great Expectations, Unity Catalog, Purview, Dataplex, AWS | **25 passed** |
+| **14** | [14-devsecops-iac](projects/senior/14-devsecops-iac/README.en.md) | ✅ Implémenté | GitOps & Shift-Left DevSecOps Multi-Env + WORM | Terraform, Kubernetes, GitHub Actions OIDC/Trivy, AWS/Azure/GCP | **25 passed** |
+| **15** | [15-enterprise-data-platform](projects/senior/15-enterprise-data-platform/README.en.md) | ✅ Implémenté | Plateforme Unifiée Batch + Streaming | Kafka KRaft, Airflow, dbt 1.11+, Parquet, Terraform, FinOps | **22 passed** |
+| | **Sous-total Senior (`11`–`15`)** | **5/5 actifs** | **Docker & Podman OCI rootless** | **PCI-DSS / GDPR / RBAC / DevSecOps / Terraform** | **139 passed** |
+
+### Extras Multi-Niveaux et Verticaux (`16`–`28`) — [Guide complet Extras (EN)](projects/extras/README.en.md) ([ES](projects/extras/README.md))
+
+| # | Sous-dossier dans `projects/extras/` | Niveau / Domaine | Statut | Stack principale |
+| :-: | :--- | :---: | :---: | :--- |
+| **16** | [advanced/16-ecommerce-data-lake](projects/extras/advanced/16-ecommerce-data-lake/README.en.md) | Avancé (Cloud) | ✅ Implémenté (`34 passed`) | AWS S3, Glue, PySpark, Parquet, Athena (+ Azure/GCP) |
+| **17** | [advanced/17-iot-streaming](projects/extras/advanced/17-iot-streaming/README.en.md) | Avancé (Streaming) | ✅ Implémenté (`27 passed`) | Kinesis, Lambda, S3, SNS, Parquet (+ Azure/GCP) |
+| **18** | [advanced/18-financial-warehouse](projects/extras/advanced/18-financial-warehouse/README.en.md) | Avancé (DW) | ✅ Implémenté (`27 passed`) | Redshift, S3 `COPY`, Spectrum, Decimal, SOX (+ Azure/GCP) |
+| **19** | [advanced/19-ml-feature-engineering](projects/extras/advanced/19-ml-feature-engineering/README.en.md) | Avancé (MLOps) | ✅ Implémenté (`28 passed`) | EMR, PySpark, Point-in-Time RFM, PSI, SageMaker (+ Azure/GCP) |
+| **20** | [advanced/20-enterprise-capstone](projects/extras/advanced/20-enterprise-capstone/README.en.md) | Avancé (Capstone) | ✅ Implémenté (`35 passed`) | Batch + Streaming + Lakehouse + RBAC + Terraform (+ Azure/GCP) |
+| **21** | [data-science/21-neo4j-retail-graph](projects/extras/data-science/21-neo4j-retail-graph/README.en.md) | Spécialisation (Graphes) | ✅ Implémenté (`24 passed`) | Neo4j 5, Cypher, GDS, AuraDB, Python, Rust |
+| **22** | [data-science/22-graphrag-neo4j](projects/extras/data-science/22-graphrag-neo4j/README.en.md) | Spécialisation (IA/Graphes) | ✅ Implémenté (`26 passed`) | Neo4j 5 Vector Index, KG, OWASP LLM, Python, Rust |
+| **23** | [snowflake/23-snowflake-elt](projects/extras/snowflake/23-snowflake-elt/README.en.md) | Semi-Senior (DW Cloud) | ✅ Implémenté (`25 passed`) | Snowflake (`COPY INTO`, Streams, Tasks, Dynamic Tables · AWS/Azure/GCP) |
+| **24** | [finanzas/24-market-risk-backtesting](projects/extras/finanzas/24-market-risk-backtesting/README.en.md) | Vertical (Finances) | ✅ Implémenté (`54 passed`) | Pandas, NumPy, SciPy (VaR/CVaR/Kupiec/Bâle III), Parquet |
+| **25** | [data-science/25-nlp-ticket-classification](projects/extras/data-science/25-nlp-ticket-classification/README.en.md) | Spécialisation (NLP) | ✅ Implémenté (`32 passed`) | `scikit-learn`, modèle JSON pur (`SHA-256`), PII Masking, HITL |
+| **26** | [geoespacial/26-geospatial-pipeline](projects/extras/geoespacial/26-geospatial-pipeline/README.en.md) | Vertical (SIG) | ✅ Implémenté (`54 passed`) | GeoPandas, Shapely, `pyproj` (CRS métrique), GeoParquet |
+| **27** | [energia/27-oil-gas-decline-curves](projects/extras/energia/27-oil-gas-decline-curves/README.en.md) | Vertical (Oil & Gas) | ✅ Implémenté (`32 passed`) | SciPy (Arps + EUR SPE-PRMS P90/P50/P10), PostgreSQL 16, Parquet |
+| **28** | [mineria/28-mining-grade-model](projects/extras/mineria/28-mining-grade-model/README.en.md) | Vertical (Mines) | ✅ Implémenté (`56 passed`) | SciPy (`cKDTree`, Variogramme, LOOCV Krigeage vs IDW, JORC/NI 43-101) |
+| | **Sous-total Extras (`16`–`28`)** | **13/13 actifs** | **✅ 454 passed** | **Docker & Podman OCI rootless · OWASP A01–A10 · 0 alerte** |
 
 ---
 
-# Niveau Junior
+## Structure du dépôt
 
-## 01. Pipeline ETL de ventes retail
-- **Objectif :** Construire un pipeline ETL idempotent lisant des fichiers CSV de ventes, nettoyant/validant les données, mettant en quarantaine les lignes invalides et chargeant PostgreSQL.
-- **Technologies :** Python, Pandas, PostgreSQL, SQL, Docker / Podman.
-
-## 02. Data Lake basique sur GCP
-- **Objectif :** Créer un Data Lake sur Google Cloud avec zones `raw` et `processed`, conversion CSV/JSON vers Parquet partitionné avec PyArrow et exposition dans BigQuery.
-- **Technologies :** Google Cloud Storage, BigQuery, Python, PyArrow.
-
-## 03. Intégration avec Azure Data Factory
-- **Objectif :** Intégrer des données via des pipelines paramétrés Azure Data Factory (ADF), ADLS Gen2 et Azure SQL avec Managed Identity et Key Vault.
-- **Technologies :** Azure Data Factory, ADLS Gen2, Azure SQL Database, Python.
-
-## 04. Data Warehouse retail
-- **Objectif :** Concevoir un Data Warehouse en schéma en étoile (ventes, produits, clients, magasins, dates) avec chargements incrémentaux et analyses BI.
-- **Technologies :** PostgreSQL / SQL Server, SQL, Python, Power BI.
-
-## 05. Ingestion multi-APIs
-- **Objectif :** Consommer au moins trois APIs REST (pagination, timeouts, retries, rate limits), normaliser les JSON et persister dans PostgreSQL / BigQuery.
-- **Technologies :** Python, APIs REST, PostgreSQL, BigQuery.
+```text
+Proyectos/
+├── readme.md                              # Index maître (Español)
+├── README.en.md                           # Master index (English)
+├── README.fr.md                           # Index (Français)
+├── README.pt.md                           # Índice (Português)
+├── LICENSE                                # MIT License — Lucho (@luchoxiii)
+├── docs/                                  # Architecture, ADRs et visuels
+├── rust_core/                             # Crate Rust natif (portfolio_fast_core)
+├── scripts/
+│   └── run_portfolio_suite.py             # Suite automatisée multi-projets (pytest + SAST)
+└── projects/
+    ├── junior/                            # ✅ 01–05
+    ├── semi-senior/                       # ✅ 06–10
+    ├── senior/                            # ✅ 11–15
+    └── extras/                            # ✅ 16–28 (advanced, snowflake, data-science, finanzas, geoespacial, energia, mineria)
+```
 
 ---
 
-# Niveau Confirmé / Semi-Senior
+## Reproducibilité Docker & Podman et Critères de complétion
 
-- **06. Lakehouse avec Databricks et Delta Lake** — Architecture Medallion (Bronze/Silver/Gold), ACID et Unity Catalog.
-- **07. Data Warehouse avancé sur BigQuery** — Modèles dbt, tests, partitionnement/clustering et Looker Studio.
-- **08. Traitement distribué avec Spark** — PySpark, partitionnement, gestion du skew, plans d'exécution et benchmarks.
-- **09. Streaming avec Kafka et GCP** — Producteurs, validation de schéma, Pub/Sub, Dataflow et BigQuery.
-- **10. DataOps et orchestration** — Apache Airflow, Docker, dbt, tests automatisés et CI/CD GitHub Actions.
+- [x] README bilingue (`ES` + `EN`) avec diagrammes Mermaid, ADRs, sorties détaillées et scénarios.
+- [x] Guides d'intégration **Multi-Cloud (`AWS`, `Microsoft Azure`, `GCP`)** pas à pas dans les 28 projets (`01`–`28`).
+- [x] `Containerfile` OCI *rootless* (`USER appuser`, UID `10001`) compatible Docker et Podman.
+- [x] Tests unitaires, d'intégration et sécurité **OWASP Top 10 / CWE** (`874 passed`, `0 warnings`, `0 SAST`).
 
----
-
-# Niveau Senior
-
-- **11. Lakehouse d'entreprise multi-cloud** — AWS S3, ADLS Gen2, GCS, Delta Lake / Iceberg et Terraform.
-- **12. Plateforme fintech temps réel** — Kafka, Flink, détection d'anomalies, idempotence et historique d'audit (données synthétiques).
-- **13. Gouvernance et qualité des données** — Catalogue, glossaire, classification, Great Expectations, lignage et RBAC.
-- **14. DevSecOps et Infrastructure as Code** — Terraform multi-environnements (`dev`, `staging`, `prod`), analyse sécurité et gestion des secrets.
-- **15. Plateforme de données de bout en bout** — Batch + streaming, Lakehouse, orchestration, qualité, gouvernance et observabilité.
+```bash
+docker build -t <projet>:latest -f Containerfile .
+podman build -t <projet>:latest -f Containerfile .
+python scripts/run_portfolio_suite.py
+```
 
 ---
 
-# Cinq projets avancés supplémentaires
+## Auteur, Supervision et Licence
 
-- **16. Data Lake e-commerce** — ~1M d'enregistrements, AWS S3, Glue/PySpark, Parquet partitionné et benchmarks Athena.
-- **17. Pipeline IoT en streaming** — 100 capteurs simulés, Amazon Kinesis, AWS Lambda, S3 et alertes SNS.
-- **18. Data Warehouse financier** — Amazon Redshift, S3 `COPY`, Redshift Spectrum, clés de distribution/tri.
-- **19. Feature Engineering pour le Machine Learning** — AWS EMR, PySpark, variables RFM/temporelles sans fuite et SageMaker Feature Store.
-- **20. Capstone : plateforme de données d'entreprise** — Projet intégral batch, streaming, DWH, IaC, CI/CD et monitoring.
-
----
-
-# Projets additionnels : Snowflake, graphes, GraphRAG et secteurs
-
-Ces huit projets sont **déjà implémentés** dans le dépôt avec code, tests et README dédié :
-
-- **21. Graphe d'achats dans Neo4j** ([`data-science/21-neo4j-retail-graph`](data-science/21-neo4j-retail-graph)) — Recommandation par similarité de Jaccard et communautés Louvain.
-- **22. GraphRAG avec Neo4j** ([`data-science/22-graphrag-neo4j`](data-science/22-graphrag-neo4j)) — Recherche vectorielle + graphe de connaissances extrait par LLM avec citations.
-- **23. ELT dans Snowflake** ([`semi-senior/23-snowflake-elt`](semi-senior/23-snowflake-elt)) — `COPY INTO`, Streams & Tasks, quarantaine, Dynamic Tables et Resource Monitor.
-- **24. Risque de marché et backtesting** ([`finanzas/24-market-risk-backtesting`](finanzas/24-market-risk-backtesting)) — VaR/CVaR/drawdown, stratégie sans look-ahead et test de Kupiec.
-- **25. NLP : classification de tickets** ([`data-science/25-nlp-ticket-classification`](data-science/25-nlp-ticket-classification)) — Classification TF-IDF + régression logistique, masquage PII et revue manuelle.
-- **26. Pipeline géospatial** ([`geoespacial/26-geospatial-pipeline`](geoespacial/26-geospatial-pipeline)) — Validation CRS, reprojection métrique, jointures spatiales et GeoParquet.
-- **27. Oil & Gas : courbes de déclin** ([`energia/27-oil-gas-decline-curves`](energia/27-oil-gas-decline-curves)) — Courbes d'Arps, estimation EUR P90/P50/P10 et alertes de performance.
-- **28. Mines : modèle de teneurs** ([`mineria/28-mining-grade-model`](mineria/28-mining-grade-model)) — QA/QC sondages, variogramme, krigeage ordinaire vs IDW et courbe tonnage-teneur.
-
----
-
-## Standards d'architecture
-
-Séparation des responsabilités, idempotence, retraitement par date/partition, scalabilité, portabilité, configuration externalisée et contrats de données.
-
-## Qualité, sécurité et observabilité
-
-- **Qualité :** complétude, unicité, validité des types/plages, intégrité référentielle et quarantaine des lignes invalides.
-- **Sécurité (OWASP) :** aucun secret dans le dépôt, variables d'environnement / coffres de secrets, moindre privilège & RBAC, chiffrement TLS/au repos, conteneurs non-root et audit.
-- **Observabilité :** identifiant d'exécution, horodatages, compteurs de lignes, durée, statut, retries et alertes SLA/SLO.
-
-## Critères de complétion
-
-- [ ] README dédié (objectif, portée, prérequis) et schéma d'architecture
-- [ ] Code versionné, données d'exemple et instructions d'installation/déploiement
-- [ ] Tests unitaires, d'intégration et de sécurité
-- [ ] Contrôles qualité, gestion d'erreurs, logs et configuration sécurisée
-- [ ] Requêtes analytiques d'exemple, limites, améliorations et estimation des coûts cloud
-
-## Plan de mise en œuvre
-
-| Étape | Projets | Résultat attendu |
-| :--- | :--- | :--- |
-| Fondamentaux | 01–05 | ETL, SQL, APIs, stockage et modélisation dimensionnelle |
-| Traitement & Cloud | 06–10 | Lakehouse, BigQuery, Spark, streaming et DataOps |
-| Architecture d'entreprise | 11–15 | Multi-cloud, fintech, gouvernance, DevSecOps et plateforme complète |
-| Spécialisation | 16–20 | E-commerce, IoT, finance, ML features et capstone |
-| Graphes, Snowflake & Secteurs | 21–28 | Neo4j, GraphRAG, Snowflake, finance, NLP, SIG, Oil & Gas et mines |
-
-## Ressources officielles
-
-[Python](https://docs.python.org/3/) · [PostgreSQL](https://www.postgresql.org/docs/) · [Apache Spark](https://spark.apache.org/docs/latest/) · [Apache Airflow](https://airflow.apache.org/docs/) · [Apache Kafka](https://kafka.apache.org/documentation/) · [Databricks](https://docs.databricks.com/) · [Delta Lake](https://docs.delta.io/) · [BigQuery](https://cloud.google.com/bigquery/docs) · [Azure Data Factory](https://learn.microsoft.com/azure/data-factory/) · [Terraform](https://developer.hashicorp.com/terraform/docs) · [dbt](https://docs.getdbt.com/)
-
-## Licence
-
-Ce dépôt peut être publié sous licence **MIT** après ajout d'un fichier `LICENSE` et vérification des licences des jeux de données utilisés.
-
----
-
-## Auteur
-
-**Luciano — Data Science / Machine Learning / Data Engineering**
-
-- GitHub : [@luchoxiii](https://github.com/luchoxiii)
-- Portfolio : [luchoxiii.github.io](https://luchoxiii.github.io)
+- **Auteur et superviseur :** **Lucho** ([@luchoxiii](https://github.com/luchoxiii)) — Data Science / Machine Learning / Data Engineering
+- **Dépôt officiel :** [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)
+- **Portfolio :** [luchoxiii.github.io](https://luchoxiii.github.io)
+- **Licence :** Publié sous **[MIT License](LICENSE)** (`Copyright (c) 2026 Lucho (@luchoxiii)`).

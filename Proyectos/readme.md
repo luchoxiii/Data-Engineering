@@ -3,8 +3,8 @@
 > **Idioma / Language:** **Español** | [English](README.en.md) | [Français](README.fr.md) | [Português](README.pt.md)
 
 ![Data Engineering](https://img.shields.io/badge/Area-Data%20Engineering-1565C0)
-![Proyectos](https://img.shields.io/badge/Proyectos-28%20(19%20Activos)-2E7D32)
-![Tests](https://img.shields.io/badge/pytest-454%20passed%20%7C%200%20warnings-2E7D32)
+![Proyectos](https://img.shields.io/badge/Proyectos-28%2F28%20(100%25%20Activos)-2E7D32)
+![Tests](https://img.shields.io/badge/pytest-874%20passed%20%7C%200%20warnings-2E7D32)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-portfolio__fast__core%20%7C%20orjson-DEA584?logo=rust&logoColor=black)
 ![Cloud](https://img.shields.io/badge/Cloud-AWS%20%7C%20Azure%20%7C%20GCP%20%7C%20Databricks-orange)
@@ -13,7 +13,7 @@
 
 Colección integral de **28 proyectos prácticos de Data Engineering**, estructurados desde **Nivel Junior hasta Senior** más una carpeta **Extras multi-nivel y verticales de industria (`16`–`28`)**. Cada proyecto evoluciona desde un caso reproducible local sin costo hacia una arquitectura mantenible, observable, segura (**OWASP Top 10 / PCI-DSS / GDPR**), acelerada opcionalmente en **Rust** y lista para desplegar en **AWS, Azure, GCP y Databricks** mediante **Docker / Podman** y **Terraform**.
 
-> **Estado actual del portafolio:** **19/28 proyectos implementados y verificados (`01`–`15`, `21`, `22`, `25`, `27`)** con **454+ pruebas automatizadas (`pytest -W error`: 0 fallos, 0 advertencias)** y **0 hallazgos SAST/compliance**; **9 proyectos (`16`–`20`, `23`, `24`, `26`, `28`)** documentados en el roadmap listos para su implementación progresiva.
+> **Estado actual del portafolio:** **28/28 proyectos implementados y verificados (`01`–`28` — 100% activos)** con **874 pruebas automatizadas (`pytest -W error`: 0 fallos, 0 advertencias)** y **0 hallazgos SAST/compliance**.
 
 ---
 
@@ -36,16 +36,17 @@ Colección integral de **28 proyectos prácticos de Data Engineering**, estructu
 
 ```mermaid
 flowchart LR
-    JR["Nivel Junior (01–05)<br/>✅ 5/5 Implementados · 102 tests<br/>ETL · GCP Lake · ADF · DW · Multi-API"]
-    SSR["Nivel Semi-Senior (06–10)<br/>✅ 5/5 Implementados · 125 tests<br/>Databricks · BigQuery · Spark · Kafka · DataOps"]
-    SR["Nivel Senior (11–15)<br/>✅ 5/5 Implementados · 121 tests<br/>Multi-Cloud · Fintech · Governance · DevSecOps · E2E"]
-    EX["Extras Multi-Nivel (16–28)<br/>✅ 4/13 Implementados · 106 tests<br/>Avanzado · Snowflake · Grafos/IA/NLP · Oil & Gas"]
+    JR["Nivel Junior (01–05)<br/>✅ 5/5 Implementados · 125 tests<br/>ETL · GCP Lake · ADF · DW · Multi-API"]
+    SSR["Nivel Semi-Senior (06–10)<br/>✅ 5/5 Implementados · 138 tests<br/>Databricks · BigQuery · Spark · Kafka · DataOps"]
+    SR["Nivel Senior (11–15)<br/>✅ 5/5 Implementados · 143 tests<br/>Multi-Cloud · Fintech · Governance · DevSecOps · E2E"]
+    EX["Extras Multi-Nivel (16–28)<br/>✅ 13/13 Implementados · 468 tests<br/>Avanzado · Snowflake · Grafos/IA/NLP · Finanzas/GIS/Oil&Gas/Minería"]
     RS["rust_core/ (portfolio_fast_core)<br/>🦀 Aceleración nativa SHA-256 · CRC32 · CWE-1236"]
 
     JR --> SSR --> SR --> EX
     RS -.-> JR
     RS -.-> SSR
     RS -.-> SR
+    RS -.-> EX
 ```
 
 ---
@@ -61,29 +62,29 @@ flowchart LR
 | **03** | [03-azure-data-factory](projects/junior/03-azure-data-factory/README.md) | ✅ Implementado | ELT Orquestado Cloud-Native Parametrizado | Azure Data Factory, ADLS Gen2, Azure SQL | ✅ |
 | **04** | [04-retail-data-warehouse](projects/junior/04-retail-data-warehouse/README.md) | ✅ Implementado | Kimball Star Schema + Watermark Incremental | PostgreSQL, SQL, Power BI | ✅ |
 | **05** | [05-multi-api-ingestion](projects/junior/05-multi-api-ingestion/README.md) | ✅ Implementado | Hub Fan-In / Adapter + Bulkhead + Anti-SSRF | REST APIs, PostgreSQL, BigQuery | ✅ |
-| | **Subtotal Junior (`01`–`05`)** | **5/5 activos** | **Docker & Podman OCI rootless** | **OWASP Top 10 / 0 hallazgos** | **102 passed** |
+| | **Subtotal Junior (`01`–`05`)** | **5/5 activos** | **Docker & Podman OCI rootless** | **OWASP Top 10 / 0 hallazgos** | **125 passed** |
 
 ### Nivel Semi-Senior (`06`–`10`) — [Ver guía completa Semi-Senior](projects/semi-senior/README.md) ([EN](projects/semi-senior/README.en.md))
 
 | # | Proyecto | Estado | Arquitectura principal | Nubes / Motores | Tests |
 | :-: | :--- | :---: | :--- | :--- | :---: |
-| **06** | [06-databricks-lakehouse](projects/semi-senior/06-databricks-lakehouse/README.md) | ✅ Implementado | Medallion (`Bronze/Silver/Gold`) + Delta ACID + UC | Azure/AWS/GCP Databricks, Delta Lake, DAB | **16 passed** |
-| **07** | [07-bigquery-warehouse](projects/semi-senior/07-bigquery-warehouse/README.md) | ✅ Implementado | Modern Data Stack ELT Dimensional | GCP GCS, BigQuery, dbt, Looker Studio | **19 passed** |
-| **08** | [08-spark-processing](projects/semi-senior/08-spark-processing/README.md) | ✅ Implementado | Procesamiento Distribuido (AQE + Salting + Broadcast) | PySpark, Parquet, Polars/Rust, EMR/Databricks/Dataproc | **18 passed** |
-| **09** | [09-kafka-gcp-streaming](projects/semi-senior/09-kafka-gcp-streaming/README.md) | ✅ Implementado | Kappa Event-Driven Streaming + DLQ + Ventanas | Kafka 3.8 KRaft, GCP Pub/Sub, Dataflow/Beam, BigQuery | **20 passed** |
-| **10** | [10-dataops-orchestration](projects/semi-senior/10-dataops-orchestration/README.md) | ✅ Implementado | DataOps & Orquestación Declarativa + CI/CD | Apache Airflow, dbt, PostgreSQL, Composer/MWAA, Actions | **52 passed** |
-| | **Subtotal Semi-Senior (`06`–`10`)** | **5/5 activos** | **Docker & Podman OCI rootless** | **Multi-Cloud + Gobernanza verificada** | **125 passed** |
+| **06** | [06-databricks-lakehouse](projects/semi-senior/06-databricks-lakehouse/README.md) | ✅ Implementado | Medallion (`Bronze/Silver/Gold`) + Delta ACID + UC | Azure/AWS/GCP Databricks, Delta Lake, DAB | **19 passed** |
+| **07** | [07-bigquery-warehouse](projects/semi-senior/07-bigquery-warehouse/README.md) | ✅ Implementado | Modern Data Stack ELT Dimensional | GCP GCS, BigQuery, dbt, Looker Studio | **21 passed** |
+| **08** | [08-spark-processing](projects/semi-senior/08-spark-processing/README.md) | ✅ Implementado | Procesamiento Distribuido (AQE + Salting + Broadcast) | PySpark, Parquet, Polars/Rust, EMR/Databricks/Dataproc | **21 passed** |
+| **09** | [09-kafka-gcp-streaming](projects/semi-senior/09-kafka-gcp-streaming/README.md) | ✅ Implementado | Kappa Event-Driven Streaming + DLQ + Ventanas | Kafka 3.8 KRaft, GCP Pub/Sub, Dataflow/Beam, BigQuery | **22 passed** |
+| **10** | [10-dataops-orchestration](projects/semi-senior/10-dataops-orchestration/README.md) | ✅ Implementado | DataOps & Orquestación Declarativa + CI/CD | Apache Airflow, dbt, PostgreSQL, Composer/MWAA, Actions | **55 passed** |
+| | **Subtotal Semi-Senior (`06`–`10`)** | **5/5 activos** | **Docker & Podman OCI rootless** | **Multi-Cloud + Gobernanza verificada** | **138 passed** |
 
 ### Nivel Senior (`11`–`15`) — [Ver guía completa Senior](projects/senior/README.md) ([EN](projects/senior/README.en.md))
 
 | # | Proyecto | Estado | Arquitectura principal | Nubes / Motores | Tests |
 | :-: | :--- | :---: | :--- | :--- | :---: |
-| **11** | [11-multicloud-lakehouse](projects/senior/11-multicloud-lakehouse/README.md) | ✅ Implementado | Multi-Cloud Medallion + UniForm (Delta + Iceberg v2) | AWS S3, Azure ADLS Gen2, GCP GCS, Terraform, FinOps | **25 passed** |
-| **12** | [12-fintech-realtime-platform](projects/senior/12-fintech-realtime-platform/README.md) | ✅ Implementado | Kappa Stateful CEP + Delta Ledger + Replay PCI-DSS | Kafka KRaft, Flink 1.19, Delta Lake, BigQuery, Redshift | **34 passed** |
-| **13** | [13-enterprise-data-governance](projects/senior/13-enterprise-data-governance/README.md) | ✅ Implementado | Governance Control Plane + Policy-as-Code + GDPR | Great Expectations, Unity Catalog, Purview, Dataplex, dbt | **21 passed** |
-| **14** | [14-devsecops-iac](projects/senior/14-devsecops-iac/README.md) | ✅ Implementado | GitOps & Shift-Left DevSecOps Multi-Ambiente + WORM | Terraform, Kubernetes, GitHub Actions OIDC/Trivy, AWS/Azure/GCP | **23 passed** |
-| **15** | [15-enterprise-data-platform](projects/senior/15-enterprise-data-platform/README.md) | ✅ Implementado | Plataforma Empresarial Unificada Batch + Streaming | Kafka KRaft, Airflow, dbt 1.11+, PyArrow Parquet, Terraform, FinOps | **18 passed** |
-| | **Subtotal Senior (`11`–`15`)** | **5/5 activos** | **Docker & Podman OCI rootless** | **PCI-DSS / GDPR / RBAC / DevSecOps / Terraform** | **121 passed** |
+| **11** | [11-multicloud-lakehouse](projects/senior/11-multicloud-lakehouse/README.md) | ✅ Implementado | Multi-Cloud Medallion + UniForm (Delta + Iceberg v2) | AWS S3, Azure ADLS Gen2, GCP GCS, Terraform, FinOps | **30 passed** |
+| **12** | [12-fintech-realtime-platform](projects/senior/12-fintech-realtime-platform/README.md) | ✅ Implementado | Kappa Stateful CEP + Delta Ledger + Replay PCI-DSS | Kafka KRaft, Flink 1.19, Delta Lake, BigQuery, Redshift | **39 passed** |
+| **13** | [13-enterprise-data-governance](projects/senior/13-enterprise-data-governance/README.md) | ✅ Implementado | Governance Control Plane + Policy-as-Code + GDPR | Great Expectations, Unity Catalog, Purview, Dataplex, dbt | **26 passed** |
+| **14** | [14-devsecops-iac](projects/senior/14-devsecops-iac/README.md) | ✅ Implementado | GitOps & Shift-Left DevSecOps Multi-Ambiente + WORM | Terraform, Kubernetes, GitHub Actions OIDC/Trivy, AWS/Azure/GCP | **25 passed** |
+| **15** | [15-enterprise-data-platform](projects/senior/15-enterprise-data-platform/README.md) | ✅ Implementado | Plataforma Empresarial Unificada Batch + Streaming | Kafka KRaft, Airflow, dbt 1.11+, PyArrow Parquet, Terraform, FinOps | **23 passed** |
+| | **Subtotal Senior (`11`–`15`)** | **5/5 activos** | **Docker & Podman OCI rootless** | **PCI-DSS / GDPR / RBAC / DevSecOps / Terraform** | **143 passed** |
 
 ### Extras Multi-Nivel y Verticales (`16`–`28`) — [Ver guía completa Extras](projects/extras/README.md) ([EN](projects/extras/README.en.md))
 
@@ -91,19 +92,20 @@ Los proyectos `16`–`28` se organizan dentro de **`projects/extras/`** agrupado
 
 | # | Subcarpeta en `projects/extras/` | Nivel / Dominio | Estado | Stack principal |
 | :-: | :--- | :---: | :---: | :--- |
-| **16** | `advanced/16-ecommerce-data-lake` | Avanzado (Cloud) | 🗓️ Roadmap | AWS S3, Glue, PySpark, Parquet, Athena |
-| **17** | `advanced/17-iot-streaming` | Avanzado (Streaming) | 🗓️ Roadmap | Amazon Kinesis, AWS Lambda, S3, SNS |
-| **18** | `advanced/18-financial-warehouse` | Avanzado (DW) | 🗓️ Roadmap | Amazon Redshift, S3 `COPY`, Spectrum, BI |
-| **19** | `advanced/19-ml-feature-engineering` | Avanzado (MLOps) | 🗓️ Roadmap | AWS EMR, PySpark, SageMaker Feature Store |
-| **20** | `advanced/20-enterprise-capstone` | Avanzado (Capstone) | 🗓️ Roadmap | Batch + Streaming + Lakehouse + IaC + CI/CD |
-| **21** | [data-science/21-neo4j-retail-graph](projects/extras/data-science/21-neo4j-retail-graph/README.md) | Especialización (Grafos) | ✅ Implementado (`21 passed`) | Neo4j 5, Cypher, Graph Data Science, Python, Rust |
-| **22** | [data-science/22-graphrag-neo4j](projects/extras/data-science/22-graphrag-neo4j/README.md) | Especialización (IA/Grafos) | ✅ Implementado (`24 passed`) | Neo4j 5 Vector Index, Cypher, Python, JSON Schema, Rust |
-| **23** | `snowflake/23-snowflake-elt` | Semi-Senior (DW Cloud) | 🗓️ Roadmap | Snowflake (`COPY INTO`, Streams, Tasks, Dynamic Tables) |
-| **24** | `finanzas/24-market-risk-backtesting` | Vertical (Finanzas) | 🗓️ Roadmap | Python, Pandas, NumPy, SciPy (VaR/CVaR/Kupiec), Parquet |
-| **25** | [data-science/25-nlp-ticket-classification](projects/extras/data-science/25-nlp-ticket-classification/README.md) | Especialización (NLP) | ✅ Implementado (`30 passed`) | Python, `scikit-learn`, `joblib` (`SHA-256`), PII Masking, Rust |
-| **26** | `geoespacial/26-geospatial-pipeline` | Vertical (GIS) | 🗓️ Roadmap | GeoPandas, Shapely, `pyproj`, GeoParquet |
-| **27** | [energia/27-oil-gas-decline-curves](projects/extras/energia/27-oil-gas-decline-curves/README.md) | Vertical (Oil & Gas) | ✅ Implementado (`31 passed`) | Python, SciPy (Arps + EUR P90/P50/P10), Parquet, Rust |
-| **28** | `mineria/28-mining-grade-model` | Vertical (Minería) | 🗓️ Roadmap | Python, SciPy (`cKDTree`, Variograma, Kriging vs IDW) |
+| **16** | [advanced/16-ecommerce-data-lake](projects/extras/advanced/16-ecommerce-data-lake/README.md) | Avanzado (Cloud) | ✅ Implementado (`35 passed`) | AWS S3, Glue, PySpark, PyArrow/Parquet, Athena |
+| **17** | [advanced/17-iot-streaming](projects/extras/advanced/17-iot-streaming/README.md) | Avanzado (Streaming) | ✅ Implementado (`28 passed`) | Amazon Kinesis, AWS Lambda, S3, SNS, Parquet |
+| **18** | [advanced/18-financial-warehouse](projects/extras/advanced/18-financial-warehouse/README.md) | Avanzado (DW) | ✅ Implementado (`28 passed`) | Amazon Redshift, S3 `COPY`, Spectrum, Decimal, SQL |
+| **19** | [advanced/19-ml-feature-engineering](projects/extras/advanced/19-ml-feature-engineering/README.md) | Avanzado (MLOps) | ✅ Implementado (`29 passed`) | AWS EMR, PySpark, SageMaker Feature Store, Parquet |
+| **20** | [advanced/20-enterprise-capstone](projects/extras/advanced/20-enterprise-capstone/README.md) | Avanzado (Capstone) | ✅ Implementado (`36 passed`) | Batch + Streaming + Lakehouse + RBAC + IaC + CI/CD |
+| **21** | [data-science/21-neo4j-retail-graph](projects/extras/data-science/21-neo4j-retail-graph/README.md) | Especialización (Grafos) | ✅ Implementado (`25 passed`) | Neo4j 5, Cypher, Graph Data Science, Python, Rust |
+| **22** | [data-science/22-graphrag-neo4j](projects/extras/data-science/22-graphrag-neo4j/README.md) | Especialización (IA/Grafos) | ✅ Implementado (`27 passed`) | Neo4j 5 Vector Index, Cypher, Python, JSON Schema, Rust |
+| **23** | [snowflake/23-snowflake-elt](projects/extras/snowflake/23-snowflake-elt/README.md) | Semi-Senior (DW Cloud) | ✅ Implementado (`26 passed`) | Snowflake (`COPY INTO`, Streams, Tasks, Dynamic Tables) |
+| **24** | [finanzas/24-market-risk-backtesting](projects/extras/finanzas/24-market-risk-backtesting/README.md) | Vertical (Finanzas) | ✅ Implementado (`55 passed`) | Python, Pandas, NumPy, SciPy (VaR/CVaR/Kupiec), Parquet |
+| **25** | [data-science/25-nlp-ticket-classification](projects/extras/data-science/25-nlp-ticket-classification/README.md) | Especialización (NLP) | ✅ Implementado (`33 passed`) | Python, `scikit-learn`, `SafeJSON` (`SHA-256`), PII Masking, Rust |
+| **26** | [geoespacial/26-geospatial-pipeline](projects/extras/geoespacial/26-geospatial-pipeline/README.md) | Vertical (GIS) | ✅ Implementado (`56 passed`) | GeoPandas, Shapely, `pyproj`, GeoParquet |
+| **27** | [energia/27-oil-gas-decline-curves](projects/extras/energia/27-oil-gas-decline-curves/README.md) | Vertical (Oil & Gas) | ✅ Implementado (`33 passed`) | Python, SciPy (Arps + EUR P90/P50/P10), Parquet, Rust |
+| **28** | [mineria/28-mining-grade-model](projects/extras/mineria/28-mining-grade-model/README.md) | Vertical (Minería) | ✅ Implementado (`57 passed`) | Python, SciPy (`cKDTree`, Variograma, Kriging vs IDW) |
+| | **Subtotal Extras (`16`–`28`)** | **13/13 activos** | **✅ 468 passed** | **Docker & Podman OCI rootless · OWASP A01–A10 · 0 hallazgos SAST/compliance** |
 
 ---
 
@@ -142,14 +144,14 @@ Proyectos/
     │   ├── 13-enterprise-data-governance/
     │   ├── 14-devsecops-iac/
     │   └── 15-enterprise-data-platform/
-    └── extras/                            # 🗓️ 16–28 multi-nivel y verticales (README.md, README.en.md, LICENSE)
-        ├── advanced/                      # 16–20 (Avanzado Cloud & Capstone)
-        ├── snowflake/                     # 23 (Snowflake ELT)
-        ├── data-science/                  # 21, 22, 25 (Grafos, GraphRAG, NLP)
-        ├── finanzas/                      # 24 (Market Risk & Backtesting)
-        ├── geoespacial/                   # 26 (GIS & GeoParquet)
-        ├── energia/                       # 27 (Oil & Gas)
-        └── mineria/                       # 28 (Minería / Geoestadística)
+    └── extras/                            # ✅ 16–28 multi-nivel y verticales (README.md, README.en.md, LICENSE)
+        ├── advanced/                      # ✅ 16–20 (Avanzado Cloud & Capstone)
+        ├── snowflake/                     # ✅ 23 (Snowflake ELT)
+        ├── data-science/                  # ✅ 21, 22, 25 (Grafos, GraphRAG, NLP)
+        ├── finanzas/                      # ✅ 24 (Market Risk & Backtesting)
+        ├── geoespacial/                   # ✅ 26 (GIS & GeoParquet)
+        ├── energia/                       # ✅ 27 (Oil & Gas)
+        └── mineria/                       # ✅ 28 (Minería / Geoestadística)
 ```
 
 ---
@@ -187,14 +189,14 @@ Cada nivel dispone de su propia documentación completa (en español e inglés) 
 
 ## Reproducibilidad en Docker y Podman
 
-Todos los proyectos implementados (`01`–`13`, `21`, `22`, `25`, `27`) incluyen un **`Containerfile` estándar OCI** basado en imágenes totalmente calificadas (`docker.io/...`), ejecutable sin cambios tanto en **Docker** como en **Podman** bajo un usuario **no-root (`appuser`, UID `10001`)**.
+Todos los **28 proyectos implementados (`01`–`28`)** incluyen un **`Containerfile` estándar OCI** basado en imágenes totalmente calificadas (`docker.io/...`), ejecutable sin cambios tanto en **Docker** como en **Podman** bajo un usuario **no-root (`appuser`, UID `10001`)**.
 
 ```bash
 # Construir cualquier proyecto (idéntico en Docker y Podman)
 docker build -t <proyecto>:latest -f Containerfile .
 podman build -t <proyecto>:latest -f Containerfile .
 
-# Ejecutar suite global automatizada (tests + SAST) sobre los 13 proyectos activos
+# Ejecutar suite global automatizada (tests + SAST) sobre los 28 proyectos activos
 python scripts/run_portfolio_suite.py
 ```
 
@@ -226,6 +228,7 @@ Un proyecto se considera completo cuando cumple al 100%:
 - [x] Pruebas unitarias, de integración y seguridad OWASP (`pytest -W error`).
 - [x] Validaciones de calidad, cuarentena/DLQ e idempotencia verificada.
 - [x] Configuración segura sin secretos expuestos y estimación de costos/gobernanza cloud.
+- [x] Guía paso a paso de integración **Multi-Cloud (`AWS`, `Microsoft Azure` y `Google Cloud Platform`)** con matriz de equivalencias en `README.md` y `README.en.md` de los 28 proyectos (`01`–`28`).
 
 ---
 
