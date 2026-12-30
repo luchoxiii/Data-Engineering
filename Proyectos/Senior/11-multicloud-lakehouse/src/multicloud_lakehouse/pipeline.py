@@ -75,6 +75,7 @@ def resolve_fx_rate(
     fx_rates: Mapping[Any, float] | None = None,
     *,
     missing_rate_policy: str = "raise",
+    allow_static_fallback: bool = False,
 ) -> float:
     """Resuelve tasa FX a USD parametrizada por (moneda, fecha), validando finitud > 0 y política explícita ante períodos sin tasa."""
     if missing_rate_policy not in {"raise", "default_fallback"}:
@@ -102,14 +103,12 @@ def resolve_fx_rate(
         return _validate_rate(dated_candidates[-1][1])
     if cur in table:
         return _validate_rate(table[cur])
-    if fx_rates is not None and missing_rate_policy == "raise":
-        raise ValueError(
-            f"No existe tasa FX vigente para currency='{cur}' en o antes de '{order_date}' en la tabla provista."
-        )
-    if missing_rate_policy == "default_fallback" or fx_rates is None:
+    if allow_static_fallback or missing_rate_policy == "default_fallback":
         if cur in FX_TO_USD:
             return _validate_rate(FX_TO_USD[cur])
-    raise ValueError(f"Tasa FX no definida para currency='{cur}' en fecha '{order_date}'.")
+    raise ValueError(
+        f"No existe tasa FX vigente para currency='{cur}' en o antes de '{order_date}' en la tabla provista."
+    )
 
 
 BRONZE_ARROW_SCHEMA = pa.schema(
@@ -383,6 +382,7 @@ def reconstruct_silver_from_bronze(
     fx_rates: Mapping[Any, float] | None = None,
     *,
     missing_rate_policy: str = "raise",
+    allow_static_fallback: bool = False,
 ) -> list[dict[str, Any]]:
     """Reconstruye los registros Silver válidos desde Bronze usando la misma función canónica de desempate que el pipeline en vivo."""
     rows = bronze_table.to_pylist()
@@ -422,15 +422,23 @@ def reconstruct_silver_from_bronze(
         if not math.isfinite(qf) or qf <= 0 or qf > MAX_QUANTITY or qf % 1 != 0:
             continue
         qty_val = int(qf)
-        fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy)
         try:
+            fx = resolve_fx_rate(
+                currency,
+                odate,
+                fx_rates,
+                missing_rate_policy=missing_rate_policy,
+                allow_static_fallback=allow_static_fallback,
+            )
             unit_price_f, disc_pct_f, net_usd_f = _compute_monetary_dec(
                 str(row.get("raw_unit_price", "")),
                 str(row.get("raw_discount_pct", "")),
                 qty_val,
                 fx,
             )
-        except ValueError:
+        except ValueError as exc:
+            if "Tasa FX inválida" in str(exc):
+                raise
             continue
         if not math.isfinite(net_usd_f):
             continue
@@ -464,6 +472,7 @@ def run_multicloud_lakehouse(
     fx_rates: Mapping[Any, float] | None = None,
     *,
     missing_rate_policy: str = "raise",
+    allow_static_fallback: bool = False,
 ) -> MultiCloudRunReport:
     """Ejecuta el flujo Medallion Multi-Cloud completo (AWS S3 + Azure ADLS + GCP GCS -> Delta + Iceberg v2)."""
     t0 = time.perf_counter()
@@ -591,17 +600,31 @@ def run_multicloud_lakehouse(
         disc_val = 0.0
         net_usd = 0.0
         if not reasons:
-            fx = resolve_fx_rate(currency, odate, fx_rates, missing_rate_policy=missing_rate_policy)
+            fx = 0.0
             try:
-                price_val, disc_val, net_usd = _compute_monetary_dec(
-                    row.get("unit_price", ""),
-                    row.get("discount_pct", ""),
-                    qty_val,
-                    fx,
+                fx = resolve_fx_rate(
+                    currency,
+                    odate,
+                    fx_rates,
+                    missing_rate_policy=missing_rate_policy,
+                    allow_static_fallback=allow_static_fallback,
                 )
-                fx_rates_applied[f"{currency}@{odate}"] = fx
             except ValueError as exc:
-                reasons.append(str(exc))
+                if "No existe tasa FX vigente" in str(exc) or "Tasa FX no definida" in str(exc):
+                    reasons.append("missing_fx_rate")
+                else:
+                    raise
+            if not reasons:
+                try:
+                    price_val, disc_val, net_usd = _compute_monetary_dec(
+                        row.get("unit_price", ""),
+                        row.get("discount_pct", ""),
+                        qty_val,
+                        fx,
+                    )
+                    fx_rates_applied[f"{currency}@{odate}"] = fx
+                except ValueError as exc:
+                    reasons.append(str(exc))
         else:
             # Validar también unit_price / discount_pct para registrar motivos completos en cuarentena
             try:

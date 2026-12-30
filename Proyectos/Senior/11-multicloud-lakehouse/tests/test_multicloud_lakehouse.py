@@ -758,5 +758,35 @@ def test_audit_round4_utf8_serializer_hash_parity_and_decimal_price_total_consis
     assert round(silver[0]["unit_price"] * silver[0]["quantity"], 2) == silver[0]["net_amount_usd"]
 
 
+def test_audit_round5_fx_rejects_predated_eur_without_silent_fallback(tmp_path: Path) -> None:
+    from multicloud_lakehouse.pipeline import reconstruct_silver_from_bronze, resolve_fx_rate
+
+    # 1. Consultar EUR en 1900-01-01 (anterior a DATED_FX_TO_USD) debe fallar por defecto sin fallback silencioso a 1.08
+    with pytest.raises(ValueError, match="No existe tasa FX vigente"):
+        resolve_fx_rate("EUR", "1900-01-01")
+
+    # Solo cuando se solicita explícitamente allow_static_fallback=True se entrega el estimado estático
+    assert resolve_fx_rate("EUR", "1900-01-01", allow_static_fallback=True) == 1.08
+
+    # 2. En el pipeline completo, una orden EUR de 1900-01-01 se envía a cuarentena (missing_fx_rate) en lugar de usar 1.08
+    old_src = tmp_path / "old_fx_src"
+    (old_src / "aws_s3").mkdir(parents=True)
+    hdr = "order_id,order_date,customer_id,customer_email,region,category,quantity,unit_price,discount_pct,currency,status,updated_at,notes\n"
+    old_row = "MC-OLD-1900,1900-01-01,C-OLD,old@example.com,EUROPE,cloud_hardware,2,100.00,0,EUR,completed,1900-01-01T10:00:00Z,historical\n"
+    (old_src / "aws_s3" / "old.csv").write_text(hdr + old_row, encoding="utf-8")
+
+    cfg = _make_cfg(tmp_path / "old_fx_out", sources_dir=old_src)
+    rep = run_multicloud_lakehouse(cfg)
+    assert rep.rows_silver_unique == 0
+    assert rep.rows_quarantined == 1
+    q_text = (tmp_path / "old_fx_out" / "quarantine" / "quarantine_multicloud.csv").read_text(encoding="utf-8")
+    assert "missing_fx_rate" in q_text
+
+    # Paridad en rebuild desde Bronze: la orden sin tasa FX vigente tampoco se promueve a Silver
+    bronze = read_open_table_version(tmp_path / "old_fx_out" / "lakehouse" / "bronze" / "orders_raw")
+    assert reconstruct_silver_from_bronze(bronze) == []
+
+
+
 
 
