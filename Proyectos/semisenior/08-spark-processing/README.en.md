@@ -74,44 +74,147 @@ spark-benchmark --rows 12000 --skew-ratio 0.45 --partitions 8 --salt-buckets 8 -
 pytest -v
 ```
 
-## Cloud Deployment & Data Loading (AWS EMR + S3 or Azure Databricks)
+## Cloud Deployment & Data Loading (Multi-Cloud: AWS EMR, Microsoft Azure Databricks/HDInsight & GCP Dataproc Serverless)
 
-### Option A — AWS EMR + Amazon S3
+> **Native vs. Portable Coverage:** `src/spark_processing/spark_job.py` **natively** supports multi-cloud object-store URIs (`s3a://` on AWS, `abfss://` on Azure, and `gs://` on GCP) with AQE, `skewJoin`, Broadcast Join, and Hive-partitioned Snappy Parquet output. The repository ships built-in deployment artifacts for **AWS EMR** (`scripts/submit_emr_step.ps1`, `scripts/submit_emr_step.sh`) and **Azure Databricks** (`scripts/databricks_job.json`, `notebooks/01_distributed_spark_benchmark.py`), while the exact same `spark_job.py` runs unmodified on **GCP Dataproc Serverless** (or Dataproc on GCE / GCP Databricks).
 
-1. **Authenticate via AWS IAM/SSO (no static `AKIA...` keys), create a private S3 bucket, and upload generated multi-format data:**
+### Multi-Cloud Service Mapping Table
+
+| Layer / Capability | Amazon Web Services (AWS — **Native**) | Microsoft Azure (**Native Databricks / Portable**) | Google Cloud Platform (GCP — **Portable / Native `gs://`**) |
+| :--- | :--- | :--- | :--- |
+| **Raw / Curated Storage** | Amazon S3 (`s3a://<BUCKET>/raw/`, `curated/orders_analytics/`, `quarantine/`) with SSE-S3 | ADLS Gen2 (`abfss://raw@<STORAGE_ACCOUNT>.dfs.core.windows.net/`, `curated`, `quarantine`) | Google Cloud Storage (`gs://<BUCKET>/raw/`, `curated/orders_analytics/`, `quarantine/`) with PAP + UBLA |
+| **Distributed Spark Compute** | **AWS EMR** (`scripts/submit_emr_step.{ps1,sh}`) or **EMR Serverless** (`spark_job.py`) | **Azure Databricks** (`scripts/databricks_job.json` + `notebooks/01_distributed_spark_benchmark.py`) · Alternative: Synapse Spark / HDInsight on AKS | **GCP Dataproc Serverless (`gcloud dataproc batches submit pyspark`)** or Dataproc Cluster (`spark_job.py`) |
+| **Catalog & SQL Serving** | AWS Glue Data Catalog + **Amazon Athena** over Hive Parquet (`order_year`/`order_month`) | Unity Catalog / Databricks SQL Warehouse · Synapse Serverless SQL | Dataproc Metastore + **BigQuery External / BigLake Tables** over Hive Parquet |
+| **Secrets & IAM Auth** | IAM Role / Instance Profile + AWS SSO (`aws sso login`) + AWS Secrets Manager | Microsoft Entra ID (`az login` / Managed Identity) + Databricks OAuth + Azure Key Vault | ADC / Workload Identity Federation + Least-Privilege Service Account + GCP Secret Manager |
+| **Monitoring & Spark UI** | EMR Spark History Server + Amazon CloudWatch Logs / Metrics | Databricks Spark UI / Ganglia + Azure Monitor / Log Analytics | Dataproc Persistent History Server + Cloud Logging / Cloud Monitoring |
+
+**Prerequisite (generate the 4 reproducible multi-format datasets: `orders.csv`, `web_events.jsonl`, `products.parquet`, `stores.parquet`):**
+
+```powershell
+spark-benchmark --validate-spark
+spark-benchmark --rows 100000 --skew-ratio 0.45 --partitions 8 --salt-buckets 8
+```
+
+---
+
+### AWS Integration
+
+**Built-in repo support** (`scripts/submit_emr_step.ps1`, `scripts/submit_emr_step.sh`, `src/spark_processing/spark_job.py`).
+
+1. **Authenticate via IAM Role / AWS SSO (no static `AKIA...` keys) and create a private SSE-S3 encrypted bucket:**
 
    ```powershell
-   aws sso login
-   aws s3 mb "s3://your-spark-bucket-08" --region us-east-1
-   aws s3api put-public-access-block --bucket "your-spark-bucket-08" `
+   aws sso login --profile <AWS_PROFILE>
+   aws s3 mb "s3://<BUCKET>" --region <AWS_REGION>
+   aws s3api put-public-access-block --bucket "<BUCKET>" `
      --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
 
-   spark-benchmark --rows 100000
-   aws s3 sync data/generated/ "s3://your-spark-bucket-08/raw/" --region us-east-1
+   aws s3 sync data/generated/ "s3://<BUCKET>/raw/" --sse AES256 --region <AWS_REGION>
    ```
 
-2. **Submit the Spark step (with AQE & `skewJoin` enabled) to your EMR cluster:**
+2. **Submit the hardened Spark step to AWS EMR (uploads `src/spark_processing/spark_job.py` with SSE AES256, AQE & `skewJoin`):**
 
    ```powershell
-   .\scripts\submit_emr_step.ps1 -ClusterId "j-XXXXXXXXXXXXX" -BucketName "your-spark-bucket-08" -Region "us-east-1"
+   .\scripts\submit_emr_step.ps1 -ClusterId "<CLUSTER_ID>" -BucketName "<BUCKET>" -Region "<AWS_REGION>" -Partitions 8 -SaltBuckets 8
    ```
 
-   *(On Linux/macOS: `./scripts/submit_emr_step.sh j-XXXXXXXXXXXXX your-spark-bucket-08 us-east-1`)*
+   *(On Linux/macOS: `./scripts/submit_emr_step.sh <CLUSTER_ID> <BUCKET> <AWS_REGION>`)*
+   *(Serverless option — **EMR Serverless**: upload `src/spark_processing/spark_job.py` to `s3://<BUCKET>/jobs/spark_job.py` and submit via `aws emr-serverless start-job-run --application-id <APP_ID> --execution-role-arn arn:aws:iam::<ACCOUNT_ID>:role/<EMR_ROLE>` with the same `--input-base s3a://<BUCKET>/raw`, `--output-base s3a://<BUCKET>/curated/orders_analytics`, and `--quarantine-base s3a://<BUCKET>/quarantine/orders_rejected` arguments.)*
 
-3. **Verify Hive-partitioned Parquet outputs on S3:**
+3. **Verify Hive-partitioned Parquet outputs on S3 and query via Amazon Athena / Glue:**
 
    ```powershell
-   aws s3 ls "s3://your-spark-bucket-08/curated/orders_analytics/" --recursive
+   aws s3 ls "s3://<BUCKET>/curated/orders_analytics/" --recursive
    ```
 
-### Option B — Azure Databricks
+---
 
-1. Upload source files to ADLS Gen2 (`az storage fs file upload --auth-mode login`) and authenticate via OAuth (`databricks auth login --host "https://<workspace>.azuredatabricks.net"`).
-2. Create and run the distributed job from `scripts/databricks_job.json`:
+### Microsoft Azure Integration
+
+**Built-in repo support for Azure Databricks** (`scripts/databricks_job.json`, `notebooks/01_distributed_spark_benchmark.py`) + **portable equivalent** on Synapse Spark / HDInsight on AKS.
+
+1. **Authenticate via Microsoft Entra ID (`az login` / Managed Identity) and Databricks CLI OAuth:**
 
    ```powershell
+   az login
+   az account set --subscription "<SUBSCRIPTION_ID>"
+   databricks auth login --host "https://adb-<WORKSPACE_ID>.<RAND>.azuredatabricks.net"
+   ```
+
+2. **Provision ADLS Gen2 (hierarchical namespace enabled) and upload `data/generated/` with Entra ID (`--auth-mode login`):**
+
+   ```powershell
+   az storage account create --name "<STORAGE_ACCOUNT>" --resource-group "<RG>" --location "<AZURE_LOCATION>" `
+     --sku Standard_LRS --kind StorageV2 --hns true --allow-blob-public-access false
+   az storage fs create --name "raw" --account-name "<STORAGE_ACCOUNT>" --auth-mode login
+   az storage fs create --name "curated" --account-name "<STORAGE_ACCOUNT>" --auth-mode login
+   az storage fs create --name "quarantine" --account-name "<STORAGE_ACCOUNT>" --auth-mode login
+
+   az storage fs directory upload --account-name "<STORAGE_ACCOUNT>" --file-system "raw" `
+     --source "data/generated" --destination-path "retail" --recursive --auth-mode login
+   ```
+
+3. **Import the benchmark notebook and create/run the distributed Azure Databricks job (`scripts/databricks_job.json`):**
+
+   ```powershell
+   databricks workspace import "/Workspace/Users/<SP_OR_USER>/08-spark-processing/01_distributed_spark_benchmark" `
+     --file "notebooks/01_distributed_spark_benchmark.py" --language PYTHON --overwrite
+   # Update `<STORAGE_ACCOUNT>` and `notebook_path` in your deployment copy of scripts/databricks_job.json
    databricks jobs create --json @scripts/databricks_job.json
    ```
+
+4. **Secrets & non-Databricks alternative (HDInsight on AKS / Synapse Spark):** store sensitive settings in **Azure Key Vault** (`az keyvault create --enable-rbac-authorization true`). As a portable alternative, submit `src/spark_processing/spark_job.py` to **Azure Synapse Spark** or **HDInsight on AKS** using `--input-base abfss://raw@<STORAGE_ACCOUNT>.dfs.core.windows.net/retail`, `--output-base abfss://curated@<STORAGE_ACCOUNT>.dfs.core.windows.net/orders_analytics`, and `--quarantine-base abfss://quarantine@<STORAGE_ACCOUNT>.dfs.core.windows.net/orders_rejected`.
+
+---
+
+### Google Cloud Platform (GCP) Integration
+
+**Direct execution of `src/spark_processing/spark_job.py` against Cloud Storage (`gs://`) via Dataproc Serverless (zero cluster management).**
+
+1. **Authenticate via ADC / Workload Identity Federation and create a private GCS bucket (UBLA + PAP):**
+
+   ```powershell
+   gcloud auth login
+   gcloud auth application-default login
+   gcloud config set project "<PROJECT_ID>"
+   gcloud services enable dataproc.googleapis.com storage.googleapis.com --project="<PROJECT_ID>"
+
+   gcloud storage buckets create "gs://<BUCKET>" --project="<PROJECT_ID>" --location="<GCP_REGION>" `
+     --uniform-bucket-level-access --public-access-prevention
+   ```
+
+2. **Upload multi-format datasets (`data/generated/`) and `src/spark_processing/spark_job.py` to GCS:**
+
+   ```powershell
+   gcloud storage cp --recursive data/generated/* "gs://<BUCKET>/raw/"
+   gcloud storage cp src/spark_processing/spark_job.py "gs://<BUCKET>/jobs/spark_job.py"
+   ```
+
+3. **Submit the hardened PySpark batch to Google Cloud Dataproc Serverless (least-privilege Service Account, AQE & `skewJoin`):**
+
+   ```powershell
+   gcloud dataproc batches submit pyspark "gs://<BUCKET>/jobs/spark_job.py" `
+     --project="<PROJECT_ID>" `
+     --region="<GCP_REGION>" `
+     --deps-bucket="gs://<BUCKET>" `
+     --service-account="<DATAPROC_SA>@<PROJECT_ID>.iam.gserviceaccount.com" `
+     --subnet="<VPC_SUBNET_WITH_PRIVATE_GOOGLE_ACCESS>" `
+     --properties="spark.sql.adaptive.enabled=true,spark.sql.adaptive.skewJoin.enabled=true,spark.sql.ansi.enabled=true,spark.sql.sources.partitionOverwriteMode=dynamic,spark.sql.parquet.compression.codec=snappy" `
+     -- `
+     --input-base "gs://<BUCKET>/raw" `
+     --output-base "gs://<BUCKET>/curated/orders_analytics" `
+     --quarantine-base "gs://<BUCKET>/quarantine/orders_rejected" `
+     --partitions 8 `
+     --salt-buckets 8
+   ```
+
+4. **Verify Hive-partitioned Parquet outputs on GCS and serve via BigQuery / BigLake:**
+
+   ```powershell
+   gcloud storage ls --recursive "gs://<BUCKET>/curated/orders_analytics/"
+   ```
+
+   *(Attach a BigLake external table with `hive_partitioning_mode=AUTO` over `gs://<BUCKET>/curated/orders_analytics/` for serverless SQL with `order_year`/`order_month` partition pruning.)*
 
 ## Container Execution (Podman or Docker)
 

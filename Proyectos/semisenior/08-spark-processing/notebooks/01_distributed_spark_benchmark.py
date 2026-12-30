@@ -31,6 +31,19 @@ except NameError:
     QUARANTINE_BASE = os.getenv("SPARK_QUARANTINE_BASE", "s3a://demo-spark-processing-08/quarantine/orders_rejected").rstrip("/")
     SALT_BUCKETS = int(os.getenv("SALT_BUCKETS", "8"))
 
+ALLOWED_URI_PREFIXES = ("/Volumes/", "abfss://", "s3://", "s3a://", "gs://")
+for _label, _uri in (
+    ("input_base", INPUT_BASE),
+    ("output_base", OUTPUT_BASE),
+    ("quarantine_base", QUARANTINE_BASE),
+):
+    if not _uri.startswith(ALLOWED_URI_PREFIXES) or ".." in _uri.split("/"):
+        raise ValueError(
+            f"{_label} inválido ('{_uri}'): debe iniciar con {ALLOWED_URI_PREFIXES} y sin '..' (CWE-22)."
+        )
+if not (1 <= SALT_BUCKETS <= 256):
+    raise ValueError(f"salt_buckets fuera de rango seguro [1, 256]: {SALT_BUCKETS}")
+
 RUN_ID = str(uuid.uuid4())
 
 spark.conf.set("spark.sql.adaptive.enabled", "true")

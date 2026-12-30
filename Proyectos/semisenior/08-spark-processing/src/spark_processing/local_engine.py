@@ -9,6 +9,7 @@ import time
 import tracemalloc
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,27 @@ logger = get_logger(__name__)
 
 VALID_CHANNELS = frozenset({"web", "mobile", "marketplace", "store"})
 VALID_STATUSES = frozenset({"completed", "cancelled"})
+_PRICE_QUANTUM = Decimal("0.01")
+_ZERO_MONEY = Decimal("0.00")
+
+
+def _quantize_positive_price(raw_val: Any) -> Decimal | None:
+    """Cuantiza un precio monetario con Decimal (ROUND_HALF_UP, 0.01) y valida > 0.00 DESPUÉS de redondear."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return None
+    text = str(raw_val).strip()
+    if not text or "_" in text:
+        return None
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite():
+        return None
+    quantized = dec.quantize(_PRICE_QUANTUM, rounding=ROUND_HALF_UP)
+    if quantized <= _ZERO_MONEY:
+        return None
+    return quantized
 
 OUTPUT_PARQUET_SCHEMA = pa.schema(
     [
@@ -170,7 +192,14 @@ def _clean_orders_csv(
 
         rows_read = raw_pl.height
         qty_f = _pl.col("quantity").str.strip_chars().cast(_pl.Float64, strict=False)
-        price_f = _pl.col("unit_price").str.strip_chars().cast(_pl.Float64, strict=False)
+        quantized_prices: list[float | None] = [
+            float(q) if (q := _quantize_positive_price(v)) is not None else None
+            for v in raw_pl["unit_price"].to_list()
+        ]
+        raw_pl = raw_pl.with_columns(
+            _pl.Series("_unit_price_quantized", quantized_prices, dtype=_pl.Float64)
+        )
+        price_q = _pl.col("_unit_price_quantized")
         disc_f = (
             _pl.when(_pl.col("discount_pct").str.strip_chars() == "")
             .then(_pl.lit("0.0"))
@@ -188,9 +217,9 @@ def _clean_orders_csv(
             & qty_f.is_finite()
             & (qty_f > 0)
             & ((qty_f % 1.0) == 0.0)
-            & price_f.is_not_null()
-            & price_f.is_finite()
-            & (price_f > 0)
+            & price_q.is_not_null()
+            & price_q.is_finite()
+            & (price_q > 0)
             & disc_f.is_not_null()
             & disc_f.is_finite()
             & (disc_f >= 0.0)
@@ -200,7 +229,7 @@ def _clean_orders_csv(
         )
 
         flagged = raw_pl.with_columns(valid_expr.alias("_is_valid"))
-        bad_pl = flagged.filter(~_pl.col("_is_valid")).drop("_is_valid")
+        bad_pl = flagged.filter(~_pl.col("_is_valid")).drop(["_is_valid", "_unit_price_quantized"])
         quarantine_df = bad_pl.to_pandas()
         if not quarantine_df.empty:
             q_reasons: list[str] = []
@@ -220,11 +249,7 @@ def _clean_orders_csv(
                         r.append("invalid_quantity")
                 except ValueError:
                     r.append("invalid_quantity")
-                try:
-                    pv = float(_s("unit_price"))
-                    if not math.isfinite(pv) or pv <= 0:
-                        r.append("invalid_unit_price")
-                except ValueError:
+                if _quantize_positive_price(_s("unit_price")) is None:
                     r.append("invalid_unit_price")
                 try:
                     dv_raw = _s("discount_pct")
@@ -242,7 +267,6 @@ def _clean_orders_csv(
 
         clean_pl = (
             flagged.filter(_pl.col("_is_valid"))
-            .drop("_is_valid")
             .with_columns(
                 _pl.col("order_id").str.strip_chars().str.to_uppercase(),
                 _pl.col("order_date").str.strip_chars(),
@@ -252,9 +276,10 @@ def _clean_orders_csv(
                 chan_c.alias("channel"),
                 stat_c.alias("status"),
                 qty_f.cast(_pl.Int64).alias("quantity"),
-                price_f.round(2).alias("unit_price"),
+                price_q.alias("unit_price"),
                 disc_f.round(2).alias("discount_pct"),
             )
+            .drop(["_is_valid", "_unit_price_quantized"])
         )
         before_dedup = clean_pl.height
         clean_pl = clean_pl.unique(subset=["order_id"], keep="last", maintain_order=True)
@@ -268,7 +293,12 @@ def _clean_orders_csv(
     df = raw.copy()
     parsed_date = pd.to_datetime(df["order_date"].str.strip(), format="%Y-%m-%d", errors="coerce")
     qty = pd.to_numeric(df["quantity"], errors="coerce")
-    price = pd.to_numeric(df["unit_price"], errors="coerce")
+    price_dec = df["unit_price"].map(_quantize_positive_price)
+    price = pd.Series(
+        [float(q) if q is not None else np.nan for q in price_dec],
+        index=df.index,
+        dtype="float64",
+    )
     disc = pd.to_numeric(df["discount_pct"].replace("", "0.0"), errors="coerce")
     chan = df["channel"].str.strip().str.lower()
     stat = df["status"].str.strip().str.lower()
@@ -325,7 +355,7 @@ def _clean_orders_csv(
     clean["channel"] = chan.loc[valid_mask].values
     clean["status"] = stat.loc[valid_mask].values
     clean["quantity"] = qty.loc[valid_mask].astype("int64").values
-    clean["unit_price"] = price.loc[valid_mask].astype("float64").round(2).values
+    clean["unit_price"] = price.loc[valid_mask].astype("float64").values
     clean["discount_pct"] = disc.loc[valid_mask].astype("float64").round(2).values
 
     before_dedup = len(clean)
@@ -435,20 +465,32 @@ def _compute_analytics_unoptimized(
             avg_event_latency_ms=("latency_ms", "mean"),
         )
     )
-    dedup["avg_event_latency_ms"] = dedup["avg_event_latency_ms"].fillna(0.0).round(2)
+    dedup["avg_event_latency_ms"] = (
+        pd.to_numeric(dedup["avg_event_latency_ms"], errors="coerce").fillna(0.0).round(2)
+    )
 
-    # Ventana 1: Rolling 7 días de ingresos por región
+    # Ventana 1: Rolling 7 días calendario reales de ingresos por región
     daily_reg = (
         dedup.groupby(["region", "order_date"], as_index=False)["net_amount"]
         .sum()
-        .sort_values(["region", "order_date"])
     )
-    daily_reg["region_7d_rolling_revenue"] = (
-        daily_reg.groupby("region")["net_amount"]
-        .transform(lambda s: s.rolling(window=7, min_periods=1).sum())
+    daily_reg["_dt"] = pd.to_datetime(daily_reg["order_date"], format="%Y-%m-%d")
+    daily_reg = daily_reg.sort_values(["region", "_dt"])
+    rolling_7d = (
+        daily_reg.set_index("_dt")
+        .groupby("region", sort=False)["net_amount"]
+        .rolling("7D", min_periods=1)
+        .sum()
         .round(2)
+        .reset_index()
+        .rename(columns={"net_amount": "region_7d_rolling_revenue"})
     )
-    dedup = dedup.merge(daily_reg[["region", "order_date", "region_7d_rolling_revenue"]], on=["region", "order_date"], how="left")
+    rolling_7d["order_date"] = rolling_7d["_dt"].dt.strftime("%Y-%m-%d")
+    dedup = dedup.merge(
+        rolling_7d[["region", "order_date", "region_7d_rolling_revenue"]],
+        on=["region", "order_date"],
+        how="left",
+    )
 
     # Ventana 2: Ranking de productos por categoría según ingresos
     prod_cat = dedup.groupby(["category", "product_id"], as_index=False)["net_amount"].sum()
@@ -539,10 +581,11 @@ def _compute_analytics_optimized_polars(
     daily_reg = (
         base_df.group_by(["region", "order_date"])
         .agg(_pl.col("net_amount").sum().alias("daily_rev"))
-        .sort(["region", "order_date"])
+        .with_columns(_pl.col("order_date").str.to_date("%Y-%m-%d").alias("_dt"))
+        .sort(["region", "_dt"])
         .with_columns(
             _pl.col("daily_rev")
-            .rolling_sum(window_size=7, min_samples=1)
+            .rolling_sum_by("_dt", window_size="7d")
             .over("region")
             .round(2, mode="half_to_even")
             .alias("region_7d_rolling_revenue")
@@ -668,21 +711,28 @@ def _compute_analytics_optimized(
     completed["net_amount"] = net_arr
     completed["gross_margin"] = margin_arr
 
-    # 6. Ventanas analíticas optimizadas (7d rolling revenue por región + ranking por categoría)
+    # 6. Ventanas analíticas optimizadas (7 días calendario reales rolling revenue por región + ranking)
     daily_reg = (
         completed.groupby(["region", "order_date"], sort=True)["net_amount"]
         .sum()
         .reset_index()
     )
-    daily_reg["region_7d_rolling_revenue"] = (
-        daily_reg.groupby("region", sort=False)["net_amount"]
-        .transform(lambda s: s.rolling(window=7, min_periods=1).sum())
+    daily_reg["_dt"] = pd.to_datetime(daily_reg["order_date"], format="%Y-%m-%d")
+    daily_reg = daily_reg.sort_values(["region", "_dt"])
+    rolling_7d = (
+        daily_reg.set_index("_dt")
+        .groupby("region", sort=False)["net_amount"]
+        .rolling("7D", min_periods=1)
+        .sum()
         .round(2)
+        .reset_index()
+        .rename(columns={"net_amount": "region_7d_rolling_revenue"})
     )
+    rolling_7d["order_date"] = rolling_7d["_dt"].dt.strftime("%Y-%m-%d")
     rolling_lookup = dict(
         zip(
-            zip(daily_reg["region"], daily_reg["order_date"]),
-            daily_reg["region_7d_rolling_revenue"],
+            zip(rolling_7d["region"], rolling_7d["order_date"]),
+            rolling_7d["region_7d_rolling_revenue"],
         )
     )
     completed["region_7d_rolling_revenue"] = [

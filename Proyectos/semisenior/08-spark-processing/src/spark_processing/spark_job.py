@@ -223,6 +223,10 @@ def _execute_spark_pipeline(
         stores = spark.read.parquet(stores_path)
 
         # Casteos seguros para Spark 3.5+ / Databricks 15+ ANSI Mode (evitan CAST_INVALID_INPUT)
+        # unit_price se cuantiza (DECIMAL HALF_UP a 2 decimales) ANTES de validar > 0.00 para
+        # enviar a cuarentena precios sub-centavo (p. ej. 0.00001 -> 0.00).
+        pos_inf = float("inf")
+        neg_inf = float("-inf")
         parsed = (
             raw_orders.withColumn("order_id", F.upper(F.trim(F.col("order_id").cast("string"))))
             .withColumn("customer_id", F.upper(F.trim(F.col("customer_id").cast("string"))))
@@ -238,15 +242,32 @@ def _execute_spark_pipeline(
                 ),
             )
             .withColumn("quantity", F.expr("try_cast(trim(cast(quantity as string)) as int)"))
-            .withColumn("unit_price", F.expr("try_cast(trim(cast(unit_price as string)) as double)"))
+            .withColumn(
+                "_unit_price_raw",
+                F.expr("try_cast(trim(cast(unit_price as string)) as double)"),
+            )
+            .withColumn(
+                "unit_price",
+                F.when(
+                    F.col("_unit_price_raw").isNotNull()
+                    & ~F.isnan("_unit_price_raw")
+                    & ~F.col("_unit_price_raw").isin(pos_inf, neg_inf),
+                    F.round(
+                        F.coalesce(
+                            F.expr("try_cast(trim(cast(unit_price as string)) as decimal(38, 10))"),
+                            F.col("_unit_price_raw").cast("decimal(38, 10)"),
+                        ),
+                        2,
+                    ).cast("double"),
+                ),
+            )
+            .drop("_unit_price_raw")
             .withColumn(
                 "discount_pct",
                 F.expr("try_cast(coalesce(nullif(trim(cast(discount_pct as string)), ''), '0') as double)"),
             )
         )
 
-        pos_inf = float("inf")
-        neg_inf = float("-inf")
         reasons = F.array_compact(
             F.array(
                 F.when(F.col("order_id").isNull() | (F.col("order_id") == ""), F.lit("missing_order_id")),
@@ -293,10 +314,29 @@ def _execute_spark_pipeline(
         if quarantine_count > 0:
             quarantine_df.write.mode("overwrite").option("compression", codec).parquet(quarantine_out)
 
+        # Deduplicación determinista: selecciona explícitamente la versión más reciente por order_id
+        dedup_order_cols = [F.col("order_date_parsed").desc()]
+        if "updated_at" in evaluated_df.columns:
+            dedup_order_cols.insert(
+                0,
+                F.expr("try_cast(trim(cast(updated_at as string)) as timestamp)").desc_nulls_last(),
+            )
+        dedup_order_cols.extend(
+            [
+                F.col("status").desc(),
+                F.col("quantity").desc(),
+                F.col("unit_price").desc(),
+                F.col("discount_pct").desc(),
+                F.col("customer_id").desc(),
+            ]
+        )
+        dedup_win = Window.partitionBy("order_id").orderBy(*dedup_order_cols)
         clean_orders = (
             evaluated_df.filter(F.col("rejection_reason") == "")
             .drop("rejection_reason")
-            .dropDuplicates(["order_id"])
+            .withColumn("_dedup_rn", F.row_number().over(dedup_win))
+            .filter(F.col("_dedup_rn") == 1)
+            .drop("_dedup_rn")
             .withColumn("customer_id_sha256", F.sha2(F.col("customer_id"), 256))
             .persist(StorageLevel.MEMORY_AND_DISK)
         )
@@ -358,9 +398,12 @@ def _execute_spark_pipeline(
                 "unit_price",
                 "discount_pct",
             )
-            .join(F.broadcast(prod_pruned), on="product_id", how="inner")
-            .join(F.broadcast(store_pruned), on="store_id", how="inner")
+            .join(F.broadcast(prod_pruned), on="product_id", how="left")
+            .join(F.broadcast(store_pruned), on="store_id", how="left")
             .join(ev_agg, on="order_id", how="left")
+            .withColumn("category", F.coalesce(F.col("category"), F.lit("unknown")))
+            .withColumn("region", F.coalesce(F.col("region"), F.lit("unknown")))
+            .withColumn("unit_cost", F.coalesce(F.col("unit_cost"), F.lit(0.0)))
             .withColumn("avg_event_latency_ms", F.coalesce("avg_event_latency_ms", F.lit(0.0)))
             .withColumn("gross_amount", F.round(F.col("quantity") * F.col("unit_price"), 2))
             .withColumn("discount_amount", F.round(F.col("gross_amount") * (F.col("discount_pct") / 100.0), 2))

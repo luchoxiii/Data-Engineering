@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,98 +56,111 @@ def write_hive_partitioned_parquet(
     row_group_size: int = 65_536,
     dataset_name: str = "orders_analytics",
 ) -> ParquetDatasetSummary:
-    """Escribe Parquet particionado estilo Hive (`order_year/order_month`) usando Rust/Polars si está disponible."""
+    """Escribe Parquet particionado estilo Hive (`order_year/order_month`) en staging y promueve atómicamente."""
     safe_codec = validate_parquet_codec(codec)
     output_root.mkdir(parents=True, exist_ok=True)
     dataset_dir = safe_subpath(output_root, dataset_name)
 
-    # Limpieza segura del dataset destino antes de reescribir para evitar particiones obsoletas (stale data)
-    if dataset_dir.exists():
-        shutil.rmtree(dataset_dir)
-    dataset_dir.mkdir(parents=True, exist_ok=True)
-
     cols = [field.name for field in schema]
     is_polars = _pl is not None and isinstance(df, _pl.DataFrame)
     row_count = df.height if is_polars else len(df)
-    if row_count == 0:
-        return ParquetDatasetSummary(
-            dataset_path=str(dataset_dir),
-            codec=safe_codec,
-            partitions_written=0,
-            files_count=0,
-            total_bytes=0,
-            total_rows=0,
-            row_groups_total=0,
-            schema_columns=tuple(cols),
-            verified_readback_ok=True,
-        )
+
+    # Escritura en dos fases: escribir y verificar 100% en directorio staging temporal;
+    # solo tras validar el nuevo dataset se reemplaza `dataset_dir` (si falla, el anterior queda intacto).
+    staging_name = f"{dataset_name}_staging_{uuid.uuid4().hex[:10]}"
+    backup_name = f"{dataset_name}_backup_{uuid.uuid4().hex[:10]}"
+    staging_dir = safe_subpath(output_root, staging_name)
+    backup_dir = safe_subpath(output_root, backup_name)
+    staging_dir.mkdir(parents=True, exist_ok=False)
 
     partitions_written = 0
     total_bytes = 0
     row_groups_total = 0
 
-    if _pl is not None:
-        pl_df = df if is_polars else _pl.from_pandas(df[cols])
-        pl_df = pl_df.select(cols).with_columns(
-            _pl.col("order_date").cast(_pl.String).str.slice(0, 4).alias("_py_year"),
-            _pl.col("order_date").cast(_pl.String).str.slice(5, 2).alias("_py_month"),
+    try:
+        if row_count > 0:
+            if _pl is not None:
+                pl_df = df if is_polars else _pl.from_pandas(df[cols])
+                pl_df = pl_df.select(cols).with_columns(
+                    _pl.col("order_date").cast(_pl.String).str.slice(0, 4).alias("_py_year"),
+                    _pl.col("order_date").cast(_pl.String).str.slice(5, 2).alias("_py_month"),
+                )
+                parts = pl_df.partition_by(["_py_year", "_py_month"], as_dict=True, include_key=False)
+                for (year_val, month_val), part_df in sorted(parts.items()):
+                    part_dir = safe_subpath(
+                        output_root,
+                        staging_name,
+                        f"order_year={year_val}",
+                        f"order_month={month_val}",
+                        allow_hive=True,
+                    )
+                    part_dir.mkdir(parents=True, exist_ok=True)
+                    out_file = part_dir / "part-00000.parquet"
+                    # Escritura columnar nativa en Rust (Polars Parquet writer, cero conversión a Pandas)
+                    part_df.select(cols).write_parquet(
+                        out_file,
+                        compression=safe_codec,
+                        statistics=True,
+                        row_group_size=row_group_size,
+                    )
+                    meta = pq.read_metadata(out_file)
+                    partitions_written += 1
+                    total_bytes += out_file.stat().st_size
+                    row_groups_total += meta.num_row_groups
+            else:
+                work = df.copy()
+                work["order_year"] = work["order_date"].astype(str).str.slice(0, 4)
+                work["order_month"] = work["order_date"].astype(str).str.slice(5, 7)
+
+                for (year_val, month_val), grp in work.groupby(["order_year", "order_month"], sort=True):
+                    part_dir = safe_subpath(
+                        output_root,
+                        staging_name,
+                        f"order_year={year_val}",
+                        f"order_month={month_val}",
+                        allow_hive=True,
+                    )
+                    part_dir.mkdir(parents=True, exist_ok=True)
+                    out_file = part_dir / "part-00000.parquet"
+                    table = pa.Table.from_pandas(grp[cols], schema=schema, preserve_index=False)
+                    pq.write_table(
+                        table,
+                        out_file,
+                        compression=safe_codec,
+                        use_dictionary=True,
+                        write_statistics=True,
+                        row_group_size=row_group_size,
+                    )
+                    meta = pq.read_metadata(out_file)
+                    partitions_written += 1
+                    total_bytes += out_file.stat().st_size
+                    row_groups_total += meta.num_row_groups
+
+        verified_ok, readback_rows = verify_parquet_dataset(
+            staging_dir,
+            expected_rows=row_count,
+            expected_columns=tuple(cols),
         )
-        parts = pl_df.partition_by(["_py_year", "_py_month"], as_dict=True, include_key=False)
-        for (year_val, month_val), part_df in sorted(parts.items()):
-            part_dir = safe_subpath(
-                output_root,
-                dataset_name,
-                f"order_year={year_val}",
-                f"order_month={month_val}",
-                allow_hive=True,
+        if not verified_ok:
+            raise RuntimeError(
+                f"Verificación de staging Parquet fallida para '{dataset_name}'; se preserva el dataset anterior."
             )
-            part_dir.mkdir(parents=True, exist_ok=True)
-            out_file = part_dir / "part-00000.parquet"
-            # Escritura columnar nativa en Rust (Polars Parquet writer, cero conversión a Pandas)
-            part_df.select(cols).write_parquet(
-                out_file,
-                compression=safe_codec,
-                statistics=True,
-                row_group_size=row_group_size,
-            )
-            meta = pq.read_metadata(out_file)
-            partitions_written += 1
-            total_bytes += out_file.stat().st_size
-            row_groups_total += meta.num_row_groups
-    else:
-        work = df.copy()
-        work["order_year"] = work["order_date"].astype(str).str.slice(0, 4)
-        work["order_month"] = work["order_date"].astype(str).str.slice(5, 7)
 
-        for (year_val, month_val), grp in work.groupby(["order_year", "order_month"], sort=True):
-            part_dir = safe_subpath(
-                output_root,
-                dataset_name,
-                f"order_year={year_val}",
-                f"order_month={month_val}",
-                allow_hive=True,
-            )
-            part_dir.mkdir(parents=True, exist_ok=True)
-            out_file = part_dir / "part-00000.parquet"
-            table = pa.Table.from_pandas(grp[cols], schema=schema, preserve_index=False)
-            pq.write_table(
-                table,
-                out_file,
-                compression=safe_codec,
-                use_dictionary=True,
-                write_statistics=True,
-                row_group_size=row_group_size,
-            )
-            meta = pq.read_metadata(out_file)
-            partitions_written += 1
-            total_bytes += out_file.stat().st_size
-            row_groups_total += meta.num_row_groups
-
-    verified_ok, readback_rows = verify_parquet_dataset(
-        dataset_dir,
-        expected_rows=row_count,
-        expected_columns=tuple(cols),
-    )
+        # Promoción segura con rollback si falla el reemplazo final
+        had_previous = dataset_dir.exists()
+        if had_previous:
+            dataset_dir.rename(backup_dir)
+        try:
+            staging_dir.rename(dataset_dir)
+        except Exception:
+            if had_previous and backup_dir.exists() and not dataset_dir.exists():
+                backup_dir.rename(dataset_dir)
+            raise
+        if had_previous and backup_dir.exists():
+            shutil.rmtree(backup_dir)
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
     logger.info(
         "Parquet Hive escrito y verificado | codec=%s | particiones=%d | filas=%d | bytes=%d | ok=%s",
         safe_codec,
