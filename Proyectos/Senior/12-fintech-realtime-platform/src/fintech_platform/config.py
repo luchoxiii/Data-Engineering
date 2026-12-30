@@ -56,6 +56,7 @@ class FintechConfig:
     kafka_ssl_ca_location: str = ""
     connect_timeout_ms: int = 5000
     poll_timeout_seconds: float = 1.0
+    max_future_skew_seconds: int = 300
 
     def __post_init__(self) -> None:
         if self.stream_mode not in VALID_STREAM_MODES:
@@ -84,6 +85,8 @@ class FintechConfig:
             raise ValueError(f"KAFKA_CONNECT_TIMEOUT_MS inválido: {self.connect_timeout_ms}")
         if not (0.05 <= self.poll_timeout_seconds <= 60.0):
             raise ValueError(f"KAFKA_POLL_TIMEOUT_SECONDS inválido: {self.poll_timeout_seconds}")
+        if not (0 <= self.max_future_skew_seconds <= 86_400):
+            raise ValueError(f"MAX_FUTURE_SKEW_SECONDS inválido: {self.max_future_skew_seconds}")
         if not (1 <= self.redshift_port <= 65_535):
             raise ValueError(f"REDSHIFT_PORT fuera de rango [1, 65535]: {self.redshift_port}")
         if not GCP_PROJECT_RE.match(self.bq_project_id):
@@ -142,4 +145,5 @@ def load_config(project_root: Path | None = None) -> FintechConfig:
         kafka_ssl_ca_location=os.getenv("KAFKA_SSL_CA_LOCATION", "").strip(),
         connect_timeout_ms=int(os.getenv("KAFKA_CONNECT_TIMEOUT_MS", "5000")),
         poll_timeout_seconds=float(os.getenv("KAFKA_POLL_TIMEOUT_SECONDS", "1.0")),
+        max_future_skew_seconds=int(os.getenv("MAX_FUTURE_SKEW_SECONDS", "300")),
     )

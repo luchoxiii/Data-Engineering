@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+from datetime import datetime
 import json
 import sys
 
@@ -28,6 +29,8 @@ def run_fintech_pipeline(
     seed: int = 42,
     *,
     engine_runtime: str = "python_local",
+    reference_time_utc: datetime | None = None,
+    max_future_skew_seconds: int | None = None,
 ) -> tuple[GeneratorStats, FintechProcessingReport]:
     """Ejecuta el simulador local Python o bloquea con error explícito si se solicita un cluster Flink distribuido."""
     if engine_runtime == "flink_cluster":
@@ -58,7 +61,12 @@ def run_fintech_pipeline(
     try:
         gen_stats = generate_fintech_stream(broker, config.tx_topic, total_events=n, seed=seed)
         broker.flush()
-        proc_report = process_fintech_stream(broker, config)
+        proc_report = process_fintech_stream(
+            broker,
+            config,
+            reference_time_utc=reference_time_utc,
+            max_future_skew_seconds=max_future_skew_seconds,
+        )
         # Garantiza entrega y superficie de errores de alertas (fintech.fraud.alerts) y DLQ antes de cerrar
         broker.flush()
     finally:

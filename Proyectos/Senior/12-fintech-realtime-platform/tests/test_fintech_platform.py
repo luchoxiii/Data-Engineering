@@ -1003,5 +1003,54 @@ def test_audit_round4_restart_with_skewed_partitions_preserves_slow_partition_tr
     assert r2.alerts_by_rule.get("IMPOSSIBLE_TRAVEL") == 1
 
 
+def test_audit_round5_future_event_skew_routed_to_dlq_without_advancing_watermark(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+
+    cfg = _make_cfg(tmp_path / "future_skew", num_partitions=1, allowed_lateness_seconds=30)
+    broker = InMemoryKafkaBroker(num_partitions=1)
+    ref_utc = datetime(2025, 3, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+    def _ev(tx_id: str, ts: str) -> bytes:
+        return dumps_json_bytes(
+            {
+                "tx_id": tx_id,
+                "account_id": "ACC-SYN-00055",
+                "card_token": "TOK-SYN00055ABCD",
+                "merchant_id": "MRC-0055",
+                "merchant_category": "grocery",
+                "country": "US",
+                "currency": "USD",
+                "amount": 42.0,
+                "channel": "pos",
+                "event_ts": ts,
+                "schema_version": "1.0",
+            }
+        )
+
+    # Eventos futuros corruptos/falsificados seguidos de un evento legítimo en la misma partición
+    broker.publish(cfg.tx_topic, "ACC-SYN-00055", _ev("TX-FUT-000001", "2025-03-16T12:00:00.000000Z"))
+    broker.publish(cfg.tx_topic, "ACC-SYN-00055", _ev("TX-FUT-000002", "2099-01-01T00:00:00.000000Z"))
+    broker.publish(cfg.tx_topic, "ACC-SYN-00055", _ev("TX-LEG-000003", "2025-03-15T12:01:00.000000Z"))
+
+    rep = process_fintech_stream(
+        broker,
+        cfg,
+        reference_time_utc=ref_utc,
+        max_future_skew_seconds=300,
+    )
+    assert rep.dlq_routed == 2
+    assert rep.unique_processed == 1
+    assert rep.late_accepted == 0
+    assert rep.late_dropped == 0
+
+    with closing(sqlite3.connect(cfg.warehouse_db_path)) as conn:
+        ledger_rows = conn.execute("SELECT tx_id, is_late FROM transactions_ledger").fetchall()
+        dlq_reasons = [r[0] for r in conn.execute("SELECT error_reason FROM dlq_events ORDER BY dlq_id").fetchall()]
+    assert ledger_rows == [("TX-LEG-000003", 0)]
+    assert len(dlq_reasons) == 2
+    assert all("FUTURE_EVENT_SKEW" in reason for reason in dlq_reasons)
+
+
+
 
 

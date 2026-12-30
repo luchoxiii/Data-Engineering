@@ -784,8 +784,20 @@ def process_fintech_stream(
     max_idle_polls: int = 1,
     idle_sleep_seconds: float = 0.02,
     stop_event: threading.Event | None = None,
+    reference_time_utc: datetime | None = None,
+    max_future_skew_seconds: int | None = None,
 ) -> FintechProcessingReport:
-    """Procesa transacciones en tiempo real (event-time, outbox transaccional, estado incremental y modo continuo)."""
+    """Procesa transacciones en tiempo real (event-time, protección contra reloj futuro, outbox transaccional y modo continuo)."""
+    effective_max_skew = config.max_future_skew_seconds if max_future_skew_seconds is None else int(max_future_skew_seconds)
+    if effective_max_skew < 0:
+        raise ValueError(f"max_future_skew_seconds debe ser >= 0: {effective_max_skew}")
+    fixed_ref_utc: datetime | None = None
+    if reference_time_utc is not None:
+        fixed_ref_utc = (
+            reference_time_utc.replace(tzinfo=timezone.utc)
+            if reference_time_utc.tzinfo is None
+            else reference_time_utc.astimezone(timezone.utc)
+        )
     if config.warehouse_mode == "bigquery":
         try:
             import google.cloud.bigquery  # noqa: F401
@@ -954,6 +966,32 @@ def process_fintech_stream(
                     "SELECT 1 FROM transactions_ledger WHERE tx_id = ? LIMIT 1", (tx.tx_id,)
                 ).fetchone() is not None:
                     duplicates_skipped += 1
+                    latencies_ms.append((time.perf_counter_ns() - proc_ns) / 1_000_000.0)
+                    continue
+
+                # 2b. Protección contra clock-skew futuro (un evento futuro corrupto o falsificado jamás debe adelantar el watermark)
+                msg_ref_utc = fixed_ref_utc if fixed_ref_utc is not None else datetime.now(timezone.utc)
+                max_allowed_future_ts = msg_ref_utc + timedelta(seconds=effective_max_skew)
+                if tx.event_ts > max_allowed_future_ts:
+                    skew_s = (tx.event_ts - msg_ref_utc).total_seconds()
+                    dlq_routed += 1
+                    reason = f"FUTURE_EVENT_SKEW ({skew_s:.1f}s > {effective_max_skew}s)"
+                    broker.publish(config.dlq_topic, tx.account_id, dumps_json_bytes({"tx_id": tx.tx_id, "error": reason}))
+                    conn.execute(
+                        """
+                        INSERT INTO dlq_events (run_id, partition_id, offset_id, error_reason, redacted_payload, failed_utc)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (run_id, rec.partition, rec.offset, reason, tx.tx_id, now_utc),
+                    )
+                    dlq_export.append(
+                        {
+                            "partition_id": str(rec.partition),
+                            "offset_id": str(rec.offset),
+                            "error_reason": reason,
+                            "redacted_payload": tx.tx_id,
+                        }
+                    )
                     latencies_ms.append((time.perf_counter_ns() - proc_ns) / 1_000_000.0)
                     continue
 
