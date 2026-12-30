@@ -9,6 +9,7 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,8 @@ logger = get_logger(__name__)
 
 VALID_CHANNELS = frozenset({"web", "mobile", "store"})
 VALID_STATUSES = frozenset({"completed", "pending", "cancelled"})
+INT64_MIN = -(2**63)
+INT64_MAX = (2**63) - 1
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS dim_customers (
@@ -197,7 +200,7 @@ def _is_valid_iso_ts(value: str) -> bool:
 
 
 def _parse_finite_float(raw: Any) -> float | None:
-    if raw is None or (isinstance(raw, float) and math.isnan(raw)):
+    if raw is None or isinstance(raw, bool) or (isinstance(raw, float) and math.isnan(raw)):
         return None
     try:
         val = float(str(raw).strip())
@@ -206,11 +209,55 @@ def _parse_finite_float(raw: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _parse_positive_int(raw: Any) -> int | None:
-    val = _parse_finite_float(raw)
-    if val is None or val <= 0 or not val.is_integer():
+def _parse_int64(raw: Any) -> int | None:
+    """Parsea un entero exacto de 64 bits sin pasar por `float` (preserva precisión > 2**53)."""
+    if raw is None or isinstance(raw, bool):
         return None
-    return int(val)
+    if isinstance(raw, int):
+        return raw if INT64_MIN <= raw <= INT64_MAX else None
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            return None
+        val = int(raw)
+        return val if INT64_MIN <= val <= INT64_MAX else None
+    if isinstance(raw, Decimal):
+        if not raw.is_finite():
+            return None
+        if raw != 0 and raw.adjusted() > 19:
+            return None
+        if raw != raw.to_integral_value():
+            return None
+        val = int(raw)
+        return val if INT64_MIN <= val <= INT64_MAX else None
+
+    text = str(raw).strip()
+    if not text or "_" in text:
+        return None
+
+    sign_stripped = text[1:] if text[0] in "+-" else text
+    if sign_stripped.isdigit():
+        val = int(text)
+        return val if INT64_MIN <= val <= INT64_MAX else None
+
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite():
+        return None
+    if dec != 0 and dec.adjusted() > 19:
+        return None
+    if dec != dec.to_integral_value():
+        return None
+    val = int(dec)
+    return val if INT64_MIN <= val <= INT64_MAX else None
+
+
+def _parse_positive_int(raw: Any) -> int | None:
+    val = _parse_int64(raw)
+    if val is None or val <= 0:
+        return None
+    return val
 
 
 def _save_quarantine(rows: list[dict[str, Any]], quarantine_dir: Path, run_id: str) -> Path:

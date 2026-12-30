@@ -123,3 +123,63 @@ def test_timezone_chronological_comparison_and_late_arriving_orders(tmp_path: Pa
     s2 = run_local_warehouse(cfg, batch_files=[late_csv])
     assert s2.orders_upserted == 1
     assert s2.watermark_after == s1.watermark_after
+
+
+def test_exact_int64_parsing_preserves_precision_and_rejects_invalid(tmp_path: Path) -> None:
+    """Enteros > 2**53 (9007199254740993) se preservan bit a bit sin pasar por float; inválidos se rechazan."""
+    from decimal import Decimal
+    import pyarrow.parquet as pq
+    from bq_warehouse.local_engine import _parse_int64, _parse_positive_int
+
+    exact_big = (2**53) + 1  # 9007199254740993 -> float() perdería precisión convirtiéndolo a 9007199254740992
+    assert _parse_positive_int("9007199254740993") == exact_big
+    assert _parse_positive_int(exact_big) == exact_big
+    assert _parse_positive_int("9007199254740993.0") == exact_big
+    assert _parse_positive_int(str((2**63) - 1)) == (2**63) - 1
+    assert _parse_int64(str(-(2**63))) == -(2**63)
+
+    for bad in (
+        2**63,
+        str(2**63),
+        -(2**63) - 1,
+        "1e20",
+        1e20,
+        "1e10000000",
+        "1.9",
+        1.9,
+        Decimal("1.9"),
+        True,
+        False,
+        "True",
+        "0",
+        "-5",
+        "nan",
+        "inf",
+        float("inf"),
+        "1_000",
+    ):
+        assert _parse_positive_int(bad) is None, f"Debió rechazar {bad!r}"
+
+    cfg = _make_cfg(tmp_path)
+    edge_csv = tmp_path / "orders_int64.csv"
+    edge_csv.write_text(
+        "order_id,order_date,customer_id,product_id,channel,status,quantity,unit_price,discount_pct,updated_at\n"
+        "BQ-INT64-OK,2025-01-15,CUST-001,PROD-101,web,completed,9007199254740993,1.00,0,2025-01-15T10:00:00Z\n"
+        f"BQ-INT64-OVF,2025-01-15,CUST-001,PROD-101,web,completed,{2**63},1.00,0,2025-01-15T10:00:00Z\n"
+        "BQ-INT64-SCI,2025-01-15,CUST-001,PROD-101,web,completed,1e20,1.00,0,2025-01-15T10:00:00Z\n"
+        "BQ-INT64-FRAC,2025-01-15,CUST-001,PROD-101,web,completed,1.9,1.00,0,2025-01-15T10:00:00Z\n"
+        "BQ-INT64-BOOL,2025-01-15,CUST-001,PROD-101,web,completed,True,1.00,0,2025-01-15T10:00:00Z\n",
+        encoding="utf-8",
+    )
+    summary = run_local_warehouse(cfg, batch_files=[edge_csv])
+    assert summary.orders_valid == 1
+    assert summary.orders_quarantined == 4
+
+    with closing(sqlite3.connect(cfg.warehouse_db_path)) as conn:
+        stored_qty = conn.execute(
+            "SELECT quantity FROM fct_orders WHERE order_id = 'BQ-INT64-OK'"
+        ).fetchone()[0]
+    assert stored_qty == 9007199254740993
+
+    pq_file = cfg.parquet_marts_dir / "fct_orders" / "order_year=2025" / "order_month=01" / "part-00000.parquet"
+    assert pq.read_table(pq_file).to_pydict()["quantity"] == [9007199254740993]
