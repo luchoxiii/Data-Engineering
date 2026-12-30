@@ -515,5 +515,30 @@ def test_audit_round4_concurrent_purge_cas_abort_and_same_day_future_timestamp(
     assert "C-FUT-SAME-DAY" not in Path(rep_ts.output_file).read_text(encoding="utf-8")
 
 
+def test_audit_round5_retention_and_freshness_normalize_timezone_aware_reference_to_utc() -> None:
+    from datetime import datetime, timedelta, timezone
+    from data_governance.quality_engine import check_freshness_sla, count_retention_violations
+
+    # 2025-03-15T01:00:00+05:00 == 2025-03-14T20:00:00Z (fecha local 15, fecha UTC 14)
+    ref_plus5 = datetime(2025, 3, 15, 1, 0, 0, tzinfo=timezone(timedelta(hours=5)))
+    # Una fila con fecha UTC 2025-03-15 es FUTURA respecto a 2025-03-14T20:00:00Z y NO debe pasar validación
+    assert count_retention_violations([{"dt": "2025-03-15"}], "dt", 365, ref_plus5) == 1
+    assert count_retention_violations([{"dt": "2025-03-14"}], "dt", 365, ref_plus5) == 0
+    assert count_retention_violations([{"dt": "2025-03-14T21:00:00Z"}], "dt", 365, ref_plus5) == 1
+    assert count_retention_violations([{"dt": "2025-03-14T19:00:00Z"}], "dt", 365, ref_plus5) == 0
+    assert check_freshness_sla([{"dt": "2025-03-14T21:00:00Z"}], "dt", 6, ref_plus5) is False
+    assert check_freshness_sla([{"dt": "2025-03-14T19:00:00Z"}], "dt", 6, ref_plus5) is True
+
+    # 2025-03-15T22:00:00-05:00 == 2025-03-16T03:00:00Z (fecha local 15, fecha UTC 16)
+    ref_minus5 = datetime(2025, 3, 15, 22, 0, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert count_retention_violations([{"dt": "2025-03-16"}], "dt", 365, ref_minus5) == 0
+    assert count_retention_violations([{"dt": "2025-03-17"}], "dt", 365, ref_minus5) == 1
+    assert count_retention_violations([{"dt": "2025-03-16T01:00:00Z"}], "dt", 365, ref_minus5) == 0
+    assert count_retention_violations([{"dt": "2025-03-16T04:00:00Z"}], "dt", 365, ref_minus5) == 1
+    assert check_freshness_sla([{"dt": "2025-03-16T01:00:00Z"}], "dt", 6, ref_minus5) is True
+    assert check_freshness_sla([{"dt": "2025-03-16T04:00:00Z"}], "dt", 6, ref_minus5) is False
+
+
+
 
 

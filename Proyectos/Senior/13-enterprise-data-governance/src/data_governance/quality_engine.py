@@ -153,16 +153,28 @@ def parse_utc_timestamp_or_date(raw: str) -> datetime:
     return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
 
 
+def _normalize_reference_utc(reference_date: date | datetime) -> tuple[datetime, date, bool]:
+    """Normaliza la fecha o timestamp de referencia estrictamente a UTC."""
+    if isinstance(reference_date, datetime):
+        ref_utc = (
+            reference_date.replace(tzinfo=timezone.utc)
+            if reference_date.tzinfo is None
+            else reference_date.astimezone(timezone.utc)
+        )
+        return ref_utc, ref_utc.date(), True
+    return datetime(reference_date.year, reference_date.month, reference_date.day, tzinfo=timezone.utc), reference_date, False
+
+
 def count_retention_violations(
     rows: list[dict[str, str]],
     date_column: str,
     retention_days: int,
     reference_date: date | datetime,
 ) -> int:
-    """Cuenta registros cuya antigüedad excede `retention_days` o con fecha vacía/inválida/futura (GDPR/SOX)."""
+    """Cuenta registros cuya antigüedad excede `retention_days` o con fecha vacía/inválida/futura en UTC estricto (GDPR/SOX)."""
     if not date_column or retention_days <= 0:
         return 0
-    ref_d = reference_date.date() if isinstance(reference_date, datetime) else reference_date
+    ref_utc, ref_d, ref_has_time = _normalize_reference_utc(reference_date)
     col_key = date_column.strip().lower()
     violations = 0
     for r in rows:
@@ -175,9 +187,15 @@ def count_retention_violations(
         except ValueError:
             violations += 1
             continue
-        age_days = (ref_d - rec_dt.date()).days
-        if age_days > retention_days or age_days < 0:
-            violations += 1
+        row_has_time = ("T" in raw_d) or (" " in raw_d)
+        if ref_has_time and row_has_time:
+            delta_s = (ref_utc - rec_dt).total_seconds()
+            if delta_s > float(retention_days) * 86400.0 or delta_s < 0.0:
+                violations += 1
+        else:
+            age_days = (ref_d - rec_dt.date()).days
+            if age_days > retention_days or age_days < 0:
+                violations += 1
     return violations
 
 
@@ -203,10 +221,7 @@ def check_freshness_sla(
     if not valid_dts:
         return False
     latest = max(valid_dts)
-    if isinstance(reference_date, datetime):
-        ref_utc = reference_date.replace(tzinfo=timezone.utc) if reference_date.tzinfo is None else reference_date.astimezone(timezone.utc)
-    else:
-        ref_utc = datetime(reference_date.year, reference_date.month, reference_date.day, tzinfo=timezone.utc)
+    ref_utc, _, _ = _normalize_reference_utc(reference_date)
     age_hours = (ref_utc - latest).total_seconds() / 3600.0
     return 0.0 <= age_hours <= float(sla_freshness_hours)
 
