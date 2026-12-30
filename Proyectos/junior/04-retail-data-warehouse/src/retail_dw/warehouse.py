@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS dim_product (
     product_name  TEXT NOT NULL,
     category      TEXT NOT NULL,
     brand         TEXT NOT NULL,
-    unit_cost     REAL NOT NULL CHECK (unit_cost >= 0),
+    unit_cost     REAL CHECK (unit_cost IS NULL OR unit_cost >= 0),
     updated_at    TEXT NOT NULL
 );
 
@@ -79,8 +79,9 @@ CREATE TABLE IF NOT EXISTS fact_sales (
     discount_pct      REAL NOT NULL DEFAULT 0.0 CHECK (discount_pct >= 0 AND discount_pct <= 100),
     gross_amount      REAL NOT NULL CHECK (gross_amount >= 0),
     net_amount        REAL NOT NULL CHECK (net_amount >= 0),
-    cost_amount       REAL NOT NULL CHECK (cost_amount >= 0),
-    margin_amount     REAL NOT NULL,
+    cost_amount       REAL CHECK (cost_amount IS NULL OR cost_amount >= 0),
+    margin_amount     REAL,
+    margin_complete   INTEGER NOT NULL DEFAULT 1 CHECK (margin_complete IN (0, 1)),
     source_updated_at TEXT NOT NULL,
     loaded_at         TEXT NOT NULL
 );
@@ -96,11 +97,11 @@ CREATE TABLE IF NOT EXISTS etl_watermarks (
 CREATE VIEW IF NOT EXISTS vw_sales_bi AS
 SELECT
     f.sale_id, d.full_date, d.year, d.quarter, d.month, d.month_name, d.is_weekend,
-    p.product_id, p.product_name, p.category, p.brand,
+    p.product_id, p.product_name, p.category, p.brand, p.unit_cost,
     c.customer_id, c.segment AS customer_segment, c.city AS customer_city,
     s.store_id, s.store_name, s.region AS store_region, s.store_type,
     f.quantity, f.unit_price, f.discount_pct,
-    f.gross_amount, f.net_amount, f.cost_amount, f.margin_amount
+    f.gross_amount, f.net_amount, f.cost_amount, f.margin_amount, f.margin_complete
 FROM fact_sales f
 JOIN dim_date     d ON f.date_sk     = d.date_sk
 JOIN dim_product  p ON f.product_sk  = p.product_sk
@@ -157,8 +158,8 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
             INSERT INTO fact_sales (
                 sale_id, date_sk, product_sk, customer_sk, store_sk,
                 quantity, unit_price, discount_pct, gross_amount, net_amount,
-                cost_amount, margin_amount, source_updated_at, loaded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                cost_amount, margin_amount, margin_complete, source_updated_at, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (sale_id) DO UPDATE SET
                 date_sk           = EXCLUDED.date_sk,
                 product_sk        = EXCLUDED.product_sk,
@@ -171,6 +172,7 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
                 net_amount        = EXCLUDED.net_amount,
                 cost_amount       = EXCLUDED.cost_amount,
                 margin_amount     = EXCLUDED.margin_amount,
+                margin_complete   = EXCLUDED.margin_complete,
                 source_updated_at = EXCLUDED.source_updated_at,
                 loaded_at         = EXCLUDED.loaded_at
         """,
@@ -246,8 +248,8 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
             INSERT INTO dw.fact_sales (
                 sale_id, date_sk, product_sk, customer_sk, store_sk,
                 quantity, unit_price, discount_pct, gross_amount, net_amount,
-                cost_amount, margin_amount, source_updated_at, loaded_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                cost_amount, margin_amount, margin_complete, source_updated_at, loaded_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (sale_id) DO UPDATE SET
                 date_sk           = EXCLUDED.date_sk,
                 product_sk        = EXCLUDED.product_sk,
@@ -260,6 +262,7 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
                 net_amount        = EXCLUDED.net_amount,
                 cost_amount       = EXCLUDED.cost_amount,
                 margin_amount     = EXCLUDED.margin_amount,
+                margin_complete   = EXCLUDED.margin_complete,
                 source_updated_at = EXCLUDED.source_updated_at,
                 loaded_at         = EXCLUDED.loaded_at
         """,
@@ -362,7 +365,14 @@ class StarSchemaWarehouse:
                 cur.executemany(
                     self.sql["upsert_product"],
                     [
-                        (r.product_id, r.product_name, r.category, r.brand, float(r.unit_cost), now_utc)
+                        (
+                            r.product_id,
+                            r.product_name,
+                            r.category,
+                            r.brand,
+                            None if pd.isna(r.unit_cost) else float(r.unit_cost),
+                            now_utc,
+                        )
                         for r in products_df.itertuples(index=False)
                     ],
                 )
@@ -391,12 +401,12 @@ class StarSchemaWarehouse:
 
         return prod_map, cust_map, store_map
 
-    def get_product_costs(self) -> dict[str, float]:
-        """Devuelve el mapa completo product_id -> unit_cost desde dim_product para evitar NaN en cargas incrementales."""
+    def get_product_costs(self) -> dict[str, float | None]:
+        """Devuelve el mapa completo product_id -> unit_cost desde dim_product preservando None cuando el costo es desconocido."""
         with self._connect() as conn:
             with closing(conn.cursor()) as cur:
                 cur.execute(self.sql["select_product_costs"])
-                return {str(pid): float(cost) for pid, cost in cur.fetchall()}
+                return {str(pid): (None if cost is None else float(cost)) for pid, cost in cur.fetchall()}
 
     def _build_date_rows(self, dates: list[date]) -> list[tuple[Any, ...]]:
         rows: list[tuple[Any, ...]] = []
@@ -520,8 +530,9 @@ class StarSchemaWarehouse:
                 float(r.discount_pct),
                 float(r.gross_amount),
                 float(r.net_amount),
-                float(r.cost_amount),
-                float(r.margin_amount),
+                None if pd.isna(r.cost_amount) else float(r.cost_amount),
+                None if pd.isna(r.margin_amount) else float(r.margin_amount),
+                bool(r.margin_complete) if self.is_postgres else int(bool(r.margin_complete)),
                 str(r.source_updated_at),
                 now_utc,
             )

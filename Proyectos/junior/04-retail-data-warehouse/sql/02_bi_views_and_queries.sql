@@ -16,6 +16,7 @@ SELECT
     p.product_name,
     p.category,
     p.brand,
+    p.unit_cost,
     c.customer_id,
     c.segment         AS customer_segment,
     c.city            AS customer_city,
@@ -29,7 +30,8 @@ SELECT
     f.gross_amount,
     f.net_amount,
     f.cost_amount,
-    f.margin_amount
+    f.margin_amount,
+    f.margin_complete
 FROM dw.fact_sales f
 JOIN dw.dim_date     d ON f.date_sk     = d.date_sk
 JOIN dw.dim_product  p ON f.product_sk  = p.product_sk

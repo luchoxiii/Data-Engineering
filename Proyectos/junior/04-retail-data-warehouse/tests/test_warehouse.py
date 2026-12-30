@@ -228,3 +228,110 @@ def test_subsecond_timestamp_precision_preserved_for_dedup_and_incremental_updat
     assert r2.facts_loaded == 1
     assert r2.kpis["total_units"] == 4
     assert StarSchemaWarehouse(cfg).get_watermark("fact_sales") == "2025-02-20T10:00:00.900000Z"
+
+
+def test_unknown_product_cost_preserves_null_margin_vs_explicit_zero_cost(tmp_path: Path) -> None:
+    import pandas as pd
+    from retail_dw.transform import prepare_products, validate_sales_facts
+
+    # 1. Prueba unitaria de transformación: costo desconocido (None) vs costo explícito 0.0
+    sales_df = pd.DataFrame(
+        [
+            {
+                "sale_id": "W-UNKNOWN-COST",
+                "sale_date": "2025-03-01",
+                "product_id": "P-UNK",
+                "customer_id": "C-001",
+                "store_id": "S-01",
+                "quantity": "2",
+                "unit_price": "10.0",
+                "discount_pct": "0",
+                "updated_at": "2025-03-01T10:00:00Z",
+            },
+            {
+                "sale_id": "W-ZERO-COST",
+                "sale_date": "2025-03-01",
+                "product_id": "P-ZERO",
+                "customer_id": "C-001",
+                "store_id": "S-01",
+                "quantity": "2",
+                "unit_price": "10.0",
+                "discount_pct": "0",
+                "updated_at": "2025-03-01T10:01:00Z",
+            },
+        ]
+    )
+    res = validate_sales_facts(
+        raw_df=sales_df,
+        valid_product_ids={"P-UNK", "P-ZERO"},
+        valid_customer_ids={"C-001"},
+        valid_store_ids={"S-01"},
+        product_costs={"P-UNK": None, "P-ZERO": 0.0},
+    )
+    assert res.quarantine_df.empty
+    by_id = res.valid_df.set_index("sale_id")
+
+    assert by_id.loc["W-UNKNOWN-COST", "unit_cost"] is None
+    assert by_id.loc["W-UNKNOWN-COST", "cost_amount"] is None
+    assert by_id.loc["W-UNKNOWN-COST", "margin_amount"] is None
+    assert bool(by_id.loc["W-UNKNOWN-COST", "margin_complete"]) is False
+
+    assert float(by_id.loc["W-ZERO-COST", "unit_cost"]) == 0.0
+    assert float(by_id.loc["W-ZERO-COST", "cost_amount"]) == 0.0
+    assert float(by_id.loc["W-ZERO-COST", "margin_amount"]) == 20.0
+    assert bool(by_id.loc["W-ZERO-COST", "margin_complete"]) is True
+
+    # 2. Prueba end-to-end en SQLite: dim_product con unit_cost vacío -> NULL en fact_sales y margin_complete=0
+    op_dir = tmp_path / "operational"
+    op_dir.mkdir(parents=True, exist_ok=True)
+    (op_dir / "products.csv").write_text(
+        "product_id,product_name,category,brand,unit_cost\n"
+        "P-UNK,Promo Mystery,Accesorios,BrandX,\n"
+        "P-ZERO,Digital Voucher,Digital,BrandX,0.00\n",
+        encoding="utf-8",
+    )
+    (op_dir / "customers.csv").write_text(
+        "customer_id,full_name,email,segment,city,country\n"
+        "C-001,Ada Lovelace,ada@example.com,VIP,London,UK\n",
+        encoding="utf-8",
+    )
+    (op_dir / "stores.csv").write_text(
+        "store_id,store_name,region,city,store_type\n"
+        "S-01,Central Store,North,London,Flagship\n",
+        encoding="utf-8",
+    )
+    sales_file = op_dir / "sales_2025_03.csv"
+    sales_file.write_text(
+        "sale_id,sale_date,product_id,customer_id,store_id,quantity,unit_price,discount_pct,updated_at\n"
+        "W-UNKNOWN-COST,2025-03-01,P-UNK,C-001,S-01,2,10.0,0,2025-03-01T10:00:00Z\n"
+        "W-ZERO-COST,2025-03-01,P-ZERO,C-001,S-01,2,10.0,0,2025-03-01T10:01:00Z\n",
+        encoding="utf-8",
+    )
+
+    prep_df = prepare_products(pd.read_csv(op_dir / "products.csv", dtype=str))
+    assert prep_df.set_index("product_id").loc["P-UNK", "unit_cost"] is None
+    assert float(prep_df.set_index("product_id").loc["P-ZERO", "unit_cost"]) == 0.0
+
+    cfg = WarehouseConfig(
+        db_backend="sqlite",
+        postgres=PostgresConfig("localhost", 5432, "retail_dw", "dw_user", ""),
+        sqlite_db_path=tmp_path / "dw_cost.db",
+        operational_data_dir=op_dir,
+        quarantine_dir=tmp_path / "quarantine",
+        sql_dir=PROJECT_ROOT / "sql",
+    )
+    summary = run_warehouse_etl(cfg, sales_files=[sales_file])
+    assert summary.facts_loaded == 2
+    assert summary.kpis["net_revenue"] == 40.0
+    # Solo el producto con costo explícito 0.0 aporta 20.0 al margen total; el de costo desconocido NO fabrica +20.0
+    assert summary.kpis["total_margin"] == 20.0
+
+    with sqlite3.connect(cfg.sqlite_db_path) as conn:
+        rows = {
+            r[0]: r[1:]
+            for r in conn.execute(
+                "SELECT sale_id, unit_cost, cost_amount, margin_amount, margin_complete FROM vw_sales_bi"
+            ).fetchall()
+        }
+    assert rows["W-UNKNOWN-COST"] == (None, None, None, 0)
+    assert rows["W-ZERO-COST"] == (0.0, 0.0, 20.0, 1)

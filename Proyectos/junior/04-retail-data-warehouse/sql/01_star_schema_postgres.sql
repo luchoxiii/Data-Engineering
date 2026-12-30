@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS dw.dim_product (
     product_name  VARCHAR(150)   NOT NULL,
     category      VARCHAR(80)    NOT NULL,
     brand         VARCHAR(80)    NOT NULL,
-    unit_cost     NUMERIC(12, 2) NOT NULL CHECK (unit_cost >= 0),
+    unit_cost     NUMERIC(12, 2) CHECK (unit_cost IS NULL OR unit_cost >= 0),
     updated_at    TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
@@ -70,8 +70,9 @@ CREATE TABLE IF NOT EXISTS dw.fact_sales (
     discount_pct    NUMERIC(5, 2)  NOT NULL DEFAULT 0.00 CHECK (discount_pct >= 0 AND discount_pct <= 100),
     gross_amount    NUMERIC(14, 2) NOT NULL CHECK (gross_amount >= 0),
     net_amount      NUMERIC(14, 2) NOT NULL CHECK (net_amount >= 0),
-    cost_amount     NUMERIC(14, 2) NOT NULL CHECK (cost_amount >= 0),
-    margin_amount   NUMERIC(14, 2) NOT NULL,
+    cost_amount     NUMERIC(14, 2) CHECK (cost_amount IS NULL OR cost_amount >= 0),
+    margin_amount   NUMERIC(14, 2),
+    margin_complete BOOLEAN        NOT NULL DEFAULT TRUE,
     source_updated_at TIMESTAMPTZ  NOT NULL,
     loaded_at       TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );

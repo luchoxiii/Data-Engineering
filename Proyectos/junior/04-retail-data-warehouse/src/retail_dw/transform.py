@@ -169,16 +169,40 @@ def prepare_products(raw_df: pd.DataFrame) -> pd.DataFrame:
     df = raw_df.copy()
     for col in ("product_id", "product_name", "category", "brand"):
         df[col] = _clean_text(df[col])
-    df["unit_cost"] = pd.to_numeric(df["unit_cost"], errors="coerce")
+    raw_cost = _clean_text(df["unit_cost"])
+    parsed_cost = pd.to_numeric(raw_cost, errors="coerce")
+    has_missing_cost = raw_cost.isna()
+    has_valid_cost = (
+        raw_cost.notna()
+        & parsed_cost.notna()
+        & np.isfinite(parsed_cost)
+        & (parsed_cost >= 0)
+        & (parsed_cost <= MAX_UNIT_PRICE)
+    )
     before = len(df)
-    df = df.dropna(subset=["product_id", "product_name", "category", "unit_cost"]).copy()
-    df = df[np.isfinite(df["unit_cost"]) & (df["unit_cost"] >= 0) & (df["unit_cost"] <= MAX_UNIT_PRICE)].copy()
+    valid_rows_mask = (
+        df["product_id"].notna()
+        & df["product_name"].notna()
+        & df["category"].notna()
+        & (has_missing_cost | has_valid_cost)
+    )
+    df = df.loc[valid_rows_mask].copy()
     if len(df) < before:
         logger.warning("Productos inválidos descartados en dim_product: %d", before - len(df))
     df["product_id"] = df["product_id"].str.upper()
     df["category"] = df["category"].str.title()
     df["brand"] = df["brand"].fillna("Generic").str.title()
-    df["unit_cost"] = df["unit_cost"].round(2)
+    df["unit_cost"] = pd.Series(
+        [
+            None if is_miss else round(float(val), 2)
+            for is_miss, val in zip(
+                has_missing_cost.loc[valid_rows_mask].tolist(),
+                parsed_cost.loc[valid_rows_mask].tolist(),
+            )
+        ],
+        index=df.index,
+        dtype="object",
+    )
     df = _truncate_dim_columns(df, ("product_id", "product_name", "category", "brand"))
     return df[["product_id", "product_name", "category", "brand", "unit_cost"]].drop_duplicates(
         subset=["product_id"], keep="last"
@@ -200,12 +224,32 @@ def prepare_stores(raw_df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _resolve_unit_cost(
+    product_id: str, product_costs: dict[str, float | None]
+) -> float | None:
+    """Resuelve el costo unitario distinguiendo `0.0` explícito de costo faltante/desconocido (`None`)."""
+    if product_id not in product_costs:
+        return None
+    raw_cost = product_costs[product_id]
+    if raw_cost is None or isinstance(raw_cost, bool):
+        return None
+    try:
+        if pd.isna(raw_cost):
+            return None
+        cost_val = float(raw_cost)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(cost_val) or cost_val < 0:
+        return None
+    return round(cost_val, 2)
+
+
 def validate_sales_facts(
     raw_df: pd.DataFrame,
     valid_product_ids: set[str],
     valid_customer_ids: set[str],
     valid_store_ids: set[str],
-    product_costs: dict[str, float],
+    product_costs: dict[str, float | None],
 ) -> SalesValidationResult:
     """Valida reglas de calidad e integridad referencial antes de cargar fact_sales."""
     rows_read = len(raw_df)
@@ -290,10 +334,30 @@ def validate_sales_facts(
         valid_df["net_amount"] = (
             valid_df["gross_amount"] * (1.0 - valid_df["discount_pct"] / 100.0)
         ).round(2)
-        valid_df["cost_amount"] = (
-            valid_df["quantity"] * valid_df["product_id"].map(product_costs).fillna(0.0)
-        ).round(2)
-        valid_df["margin_amount"] = (valid_df["net_amount"] - valid_df["cost_amount"]).round(2)
+        unit_costs: list[float | None] = []
+        cost_amounts: list[float | None] = []
+        margin_amounts: list[float | None] = []
+        margin_completes: list[bool] = []
+        for pid, q_val, net_val in zip(
+            valid_df["product_id"].astype(str).tolist(),
+            valid_df["quantity"].tolist(),
+            valid_df["net_amount"].tolist(),
+        ):
+            resolved_cost = _resolve_unit_cost(pid, product_costs)
+            unit_costs.append(resolved_cost)
+            if resolved_cost is None:
+                cost_amounts.append(None)
+                margin_amounts.append(None)
+                margin_completes.append(False)
+            else:
+                total_cost = round(int(q_val) * resolved_cost, 2)
+                cost_amounts.append(total_cost)
+                margin_amounts.append(round(float(net_val) - total_cost, 2))
+                margin_completes.append(True)
+        valid_df["unit_cost"] = pd.Series(unit_costs, index=valid_df.index, dtype="object")
+        valid_df["cost_amount"] = pd.Series(cost_amounts, index=valid_df.index, dtype="object")
+        valid_df["margin_amount"] = pd.Series(margin_amounts, index=valid_df.index, dtype="object")
+        valid_df["margin_complete"] = pd.Series(margin_completes, index=valid_df.index, dtype="bool")
         valid_df["source_updated_at"] = updated_at.loc[~invalid_mask].dt.strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ"
         )
