@@ -118,3 +118,57 @@ def test_adf_transform_quarantines_decimal14_2_overflow(tmp_path: Path) -> None:
     assert len(res.quarantine_df) == 1
     assert res.quarantine_df.iloc[0]["sale_id"] == "ADF-OVF"
     assert "total_amount_overflow" in res.quarantine_df.iloc[0]["rejection_reason"]
+
+
+def test_historical_load_never_overwrites_newer_sale_version(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+
+    newer_csv = tmp_path / "sales_2025_03_10.csv"
+    newer_csv.write_text(
+        "sale_id,sale_date,region,store_code,product_sku,quantity,unit_price\n"
+        "ADF-HIST-1,2025-03-10,Norte,ST-001,SKU-100,2,100.00\n",
+        encoding="utf-8",
+    )
+    older_csv = tmp_path / "sales_2025_03_01.csv"
+    older_csv.write_text(
+        "sale_id,sale_date,region,store_code,product_sku,quantity,unit_price\n"
+        "ADF-HIST-1,2025-03-01,Norte,ST-001,SKU-100,1,100.00\n",
+        encoding="utf-8",
+    )
+    latest_csv = tmp_path / "sales_2025_03_15.csv"
+    latest_csv.write_text(
+        "sale_id,sale_date,region,store_code,product_sku,quantity,unit_price\n"
+        "ADF-HIST-1,2025-03-15,Norte,ST-001,SKU-100,3,100.00\n",
+        encoding="utf-8",
+    )
+
+    # 1. Cargar versión reciente (2025-03-10, total 200.00)
+    run_newer = run_local_adf_pipeline(cfg, processing_date=date(2025, 3, 10), source_file=newer_csv)
+    assert run_newer.status == "SUCCEEDED"
+    assert run_newer.rows_loaded == 1
+
+    # 2. Reprocesar carga histórica anterior (2025-03-01, total 100.00) -> NO debe sobrescribir
+    run_older = run_local_adf_pipeline(cfg, processing_date=date(2025, 3, 1), source_file=older_csv)
+    assert run_older.status == "SUCCEEDED"
+    assert run_older.rows_loaded == 0
+
+    with sqlite3.connect(cfg.local_sqlite_path) as conn:
+        sale_date_db, proc_date_db, total_db = conn.execute(
+            "SELECT sale_date, processing_date, total_amount FROM sales_curated WHERE sale_id = 'ADF-HIST-1'"
+        ).fetchone()
+    assert sale_date_db == "2025-03-10"
+    assert proc_date_db == "2025-03-10"
+    assert float(total_db) == 200.0
+
+    # 3. Una actualización posterior (2025-03-15, total 300.00) SÍ actualiza
+    run_latest = run_local_adf_pipeline(cfg, processing_date=date(2025, 3, 15), source_file=latest_csv)
+    assert run_latest.status == "SUCCEEDED"
+    assert run_latest.rows_loaded == 1
+
+    with sqlite3.connect(cfg.local_sqlite_path) as conn:
+        sale_date_db, proc_date_db, total_db = conn.execute(
+            "SELECT sale_date, processing_date, total_amount FROM sales_curated WHERE sale_id = 'ADF-HIST-1'"
+        ).fetchone()
+    assert sale_date_db == "2025-03-15"
+    assert proc_date_db == "2025-03-15"
+    assert float(total_db) == 300.0

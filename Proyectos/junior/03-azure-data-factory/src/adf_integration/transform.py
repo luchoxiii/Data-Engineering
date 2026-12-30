@@ -167,7 +167,11 @@ def transform_sales_csv(
     valid_df["source_path"] = source_adls_path
 
     before_dedup = len(valid_df)
-    valid_df = valid_df.drop_duplicates(subset=["sale_id"], keep="last").reset_index(drop=True)
+    valid_df = (
+        valid_df.sort_values("sale_date", kind="mergesort")
+        .drop_duplicates(subset=["sale_id"], keep="last")
+        .reset_index(drop=True)
+    )
     duplicates_removed = before_dedup - len(valid_df)
 
     logger.info(

@@ -118,7 +118,7 @@ class LocalSQLLoader:
                 """,
                 records,
             )
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO sales_curated (
                     sale_id, sale_date, region, store_code, product_sku,
@@ -140,13 +140,19 @@ class LocalSQLLoader:
                     processing_date = excluded.processing_date,
                     source_path     = excluded.source_path,
                     updated_at_utc  = excluded.updated_at_utc
+                WHERE excluded.processing_date > sales_curated.processing_date
+                   OR (
+                       excluded.processing_date = sales_curated.processing_date
+                       AND excluded.sale_date >= sales_curated.sale_date
+                   )
                 """,
                 (now_utc, processing_date),
             )
+            applied = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else len(records)
             conn.commit()
 
-        logger.info("Staging + MERGE idempotente completado en SQL: %d registros.", len(records))
-        return len(records)
+        logger.info("Staging + MERGE idempotente completado en SQL: %d registros aplicados.", applied)
+        return applied
 
     def record_run(self, rec: PipelineRunRecord) -> None:
         with self._connect() as conn:

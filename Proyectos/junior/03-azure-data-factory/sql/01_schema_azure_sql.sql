@@ -196,7 +196,10 @@ BEGIN
                 )                                                                          AS total_amount,
                 processing_date,
                 source_path,
-                ROW_NUMBER() OVER (PARTITION BY UPPER(LTRIM(RTRIM(sale_id))) ORDER BY loaded_at_utc DESC) AS rn
+                ROW_NUMBER() OVER (
+                    PARTITION BY UPPER(LTRIM(RTRIM(sale_id)))
+                    ORDER BY TRY_CONVERT(DATE, LTRIM(RTRIM(sale_date)), 23) DESC, loaded_at_utc DESC
+                ) AS rn
             FROM adf.stg_sales
             WHERE processing_date = @processing_date
               AND NULLIF(LTRIM(RTRIM(sale_id)), '') IS NOT NULL AND LEN(LTRIM(RTRIM(sale_id))) <= 50
@@ -221,7 +224,10 @@ BEGIN
             WHERE rn = 1
         ) AS src
         ON tgt.sale_id = src.sale_id
-        WHEN MATCHED THEN
+        WHEN MATCHED AND (
+            src.processing_date > tgt.processing_date
+            OR (src.processing_date = tgt.processing_date AND src.sale_date >= tgt.sale_date)
+        ) THEN
             UPDATE SET
                 tgt.sale_date       = src.sale_date,
                 tgt.region          = src.region,
