@@ -1,0 +1,128 @@
+Metadata-Version: 2.4
+Name: enterprise-data-platform
+Version: 1.0.0
+Summary: Proyecto 15 (Nivel Senior) — Plataforma de Datos Empresarial End-to-End: Batch + Streaming, Lakehouse Medallion, dbt, Airflow, Calidad/RBAC, Observabilidad SLO y FinOps.
+Author-email: "Lucho (@luchoxiii)" <146376201+luchoxiii@users.noreply.github.com>
+License: MIT
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: python-dotenv>=1.0.1
+Requires-Dist: PyYAML>=6.0.2
+Requires-Dist: pyarrow>=17.0.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.0; extra == "dev"
+Requires-Dist: pytest-cov>=5.0.0; extra == "dev"
+
+# Proyecto 15 — Plataforma de Datos Empresarial End-to-End (Nivel Senior / Capstone)
+
+> **Autor:** Lucho (`@luchoxiii`) — [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)  
+> **Licencia:** MIT License (`LICENSE`)  
+> **English documentation:** [README.en.md](README.en.md)
+
+Proyecto integrador (*Capstone Senior*) que consolida una **Plataforma de Datos Empresarial End-to-End**: ingesta heterogénea **Batch + Streaming** con watermark UTC, tolerancia a eventos tardíos y **DLQ**, arquitectura **Lakehouse Medallion (`Bronze -> Silver -> Gold`)** sobre **Parquet atómico con verificación readback**, modelado **dbt 1.11+**, orquestación **Airflow**, infraestructura **Terraform**, gobernanza **RBAC *Deny-by-Default*** + anti-PAN Luhn + auditoría **WORM**, observabilidad **SLO/SLA** (`p50`/`p95`/`p99`) y estimación **FinOps**.
+
+---
+
+## Tipo de arquitectura
+
+Se implementa una arquitectura **Lakehouse Medallion Unificada (Batch + Streaming) con Gobernanza RBAC, Observabilidad SLO/FinOps e IaC**:
+
+```mermaid
+flowchart LR
+    B["Batch Orders<br/>(CSV / ERP)"] --> ING["Ingesta & Contratos<br/>(UTC, Luhn anti-PAN, Dedup)"]
+    S["Streaming Events<br/>(Kafka / Particiones + Watermark)"] --> ING
+    ING -- "Inválidos / PAN / Sub-cent" --> DLQ["Dead Letter Queue (DLQ)"]
+    ING --> BRZ["Bronze Parquet<br/>(Write + Readback + Atomic Swap)"]
+    BRZ --> SLV["Silver Parquet + SQLite WAL<br/>(PII Masked + Conditional UPSERT)"]
+    SLV --> GLD["Gold Marts & dbt 1.11+<br/>(Segregado por Región y Moneda)"]
+    GLD --> SRV["Serving RBAC Deny-by-Default<br/>(analyst / engineer / admin)"]
+    GLD --> OBS["Observabilidad SLO + FinOps<br/>+ Auditoría WORM SQLite"]
+```
+
+### ¿Por qué esta arquitectura?
+- **Ingesta unificada sin pérdida de datos:** Soporta cargas batch y eventos streaming tardíos dentro de ventana de watermark, garantizando ordenamiento cronológico real en UTC y deduplicación determinística.
+- **Integridad financiera y atómica:** Rechaza precios sub-centavo, omisiones silenciosas de descuento y desbordamientos `DECIMAL(14,2)`, verifica cada escritura Parquet mediante *readback* antes de reemplazar el archivo productivo y concilia `Silver` vs `Gold` con tolerancia `0.01`.
+- **Seguridad y cumplimiento por diseño:** RBAC *Deny-by-Default* con rol mínimo `analyst`, bloqueo automático de tarjetas de crédito (algoritmo Luhn), sanitización CSV (CWE-1236), Terraform KMS/TLS-only y auditoría WORM inmutable.
+- **Aceleración Rust opcional:** Integra `portfolio_fast_core` (PyO3) para sanitización CSV masiva y hashing SHA-256 con *fallback* transparente a Python puro.
+
+---
+
+## Estructura del proyecto
+
+```text
+15-enterprise-data-platform/
+├── Containerfile                         # Imagen OCI rootless (USER appuser, FQDN Python 3.11)
+├── compose.yaml                          # PostgreSQL 16 + Kafka 3.8 KRaft endurecidos (127.0.0.1, cap_drop ALL)
+├── dags/enterprise_platform_dag.py       # DAG Airflow 2.10+ (catchup=False, max_active_runs=1, TaskGroup)
+├── dbt/
+│   ├── dbt_project.yml
+│   ├── profiles.yml                      # 100% env_var() sin secretos hardcodeados
+│   └── models/marts/{mart_platform_kpis.sql,schema.yml}
+├── docs/ENTERPRISE_PLATFORM_ARCHITECTURE.md
+├── scripts/deploy_platform.ps1           # Script PowerShell endurecido (Set-StrictMode, ValidatePattern, -DryRun)
+├── terraform/{main.tf,variables.tf,outputs.tf}
+├── src/enterprise_platform/
+│   ├── config.py                         # Configuración CWE-20 (env, roles, buckets, umbrales SLO)
+│   ├── governance_obs.py                 # Calidad DQ, SLO p50/p95/p99, FinOps, Serving RBAC y WORM SQLite
+│   ├── ingestion.py                      # Batch + Streaming, watermark UTC, anti-PAN Luhn, DLQ y dedup
+│   ├── lakehouse.py                      # Medallion Parquet atómico + readback + SQLite WAL idempotente
+│   ├── logger.py                         # Logging estructurado con LOG_LEVEL
+│   ├── pipeline.py                       # CLI `enterprise-platform`
+│   ├── security.py                       # OWASP CWE-22, CWE-1236, Luhn, RBAC Deny-by-Default y Rust opcional
+│   └── validator.py                      # Auditoría estática de Terraform, Airflow, dbt, Compose, Containerfile y AST
+└── tests/
+    ├── test_enterprise_platform.py       # Pruebas end-to-end: Medallion, late events, idempotencia, SLO, FinOps, WORM
+    └── test_security.py                  # Pruebas OWASP: RBAC, Luhn anti-PAN, CWE-22, CWE-1236, fail-closed cloud
+```
+
+---
+
+## Ejecución local rápida
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+# 1. Validar todo el stack (Terraform, Airflow DAG, dbt, Compose, Containerfile, AST y secretos)
+.\.venv\Scripts\enterprise-platform.exe --validate-platform --json-summary
+
+# 2. Ejecutar plataforma end-to-end (Batch + Streaming + Medallion + SLO + FinOps + Serving RBAC)
+.\.venv\Scripts\enterprise-platform.exe --batch-rows 120 --stream-events 80 --role analyst --finops-report --json-summary
+
+# 3. Ejecutar suite de pruebas (warnings como error)
+.\.venv\Scripts\pytest.exe -q -W error
+```
+
+---
+
+## Reproducibilidad en Docker y Podman (OCI Rootless)
+
+```bash
+# Imagen ejecutable con Docker
+docker build -t luchoxiii/enterprise-data-platform:1.0.0 -f Containerfile .
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$(pwd)/data:/app/data" luchoxiii/enterprise-data-platform:1.0.0 --batch-rows 100 --stream-events 60 --json-summary
+
+# Imagen ejecutable con Podman (rootless nativo)
+podman build -t luchoxiii/enterprise-data-platform:1.0.0 -f Containerfile .
+podman run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$(pwd)/data:/app/data:Z" luchoxiii/enterprise-data-platform:1.0.0 --validate-platform --json-summary
+
+# Stack auxiliar local (PostgreSQL 16 + Kafka 3.8 KRaft en 127.0.0.1)
+docker compose -f compose.yaml up -d   # o: podman compose -f compose.yaml up -d
+```
+
+---
+
+## Despliegue y carga en la nube
+
+La plataforma está preparada para desplegarse en AWS (S3 Lakehouse + KMS + EKS/MWAA Airflow + RDS/Warehouse + dbt Cloud/Core) y es portable a GCP/Azure:
+
+1. **Infraestructura Terraform:** Configurar variables de entorno y credenciales efímeras OIDC, luego ejecutar:
+   ```powershell
+   .\scripts\deploy_platform.ps1 -Environment staging -Action plan -DryRun
+   .\scripts\deploy_platform.ps1 -Environment prod -Action apply -ApprovalTicket CHG-202615
+   ```
+2. **Orquestación Airflow & dbt:** Publicar `dags/enterprise_platform_dag.py` en MWAA/Composer/KubernetesExecutor y configurar las variables `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` y `DBT_TARGET=prod` en Secrets Manager para ejecutar `dbt build`.
+3. **Política *fail-closed*:** Con `EXECUTION_MODE=cloud`, el CLI Python bloquea cualquier simulación local silenciosa para garantizar que la carga en nube ocurra únicamente en los motores gestionados.
+4. **Arquitectura detallada:** Ver [docs/ENTERPRISE_PLATFORM_ARCHITECTURE.md](docs/ENTERPRISE_PLATFORM_ARCHITECTURE.md).

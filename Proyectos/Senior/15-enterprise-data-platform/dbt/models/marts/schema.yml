@@ -1,0 +1,34 @@
+version: 2
+
+sources:
+  - name: silver
+    schema: silver
+    tables:
+      - name: orders_clean
+        description: "Pedidos deduplicados y anonimizados de la capa Silver (batch + streaming)."
+
+models:
+  - name: mart_platform_kpis
+    description: "KPIs empresariales Gold segregados por fecha, región, moneda y canal (sin mezclar divisas)."
+    config:
+      meta:
+        owner: "luchoxiii"
+        classification: "INTERNAL"
+        slo_freshness_seconds: 300
+    columns:
+      - name: event_date
+        data_tests:
+          - not_null
+      - name: region
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ["LATAM", "NA", "EMEA", "APAC"]
+      - name: currency
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ["USD", "EUR", "ARS", "MXN"]
+      - name: gross_revenue
+        data_tests:
+          - not_null

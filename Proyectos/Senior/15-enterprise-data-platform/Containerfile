@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1.7
+# Compatible con Docker y Podman (OCI rootless)
+FROM docker.io/library/python:3.11-slim
+
+LABEL org.opencontainers.image.title="enterprise-data-platform" \
+      org.opencontainers.image.description="Proyecto 15 Senior — Plataforma de Datos Empresarial End-to-End" \
+      org.opencontainers.image.authors="Lucho (@luchoxiii)" \
+      org.opencontainers.image.source="https://github.com/luchoxiii/Data-Engineering" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    EXECUTION_MODE=local \
+    DEFAULT_SERVING_ROLE=analyst
+
+RUN groupadd --gid 10001 appgroup \
+    && useradd --uid 10001 --gid appgroup --create-home --shell /usr/sbin/nologin appuser
+
+WORKDIR /app
+
+COPY pyproject.toml requirements.txt README.md README.en.md ./
+COPY src ./src
+COPY terraform ./terraform
+COPY dags ./dags
+COPY dbt ./dbt
+COPY scripts ./scripts
+COPY docs ./docs
+COPY compose.yaml ./compose.yaml
+
+RUN python -m pip install --upgrade pip \
+    && python -m pip install --no-cache-dir . \
+    && mkdir -p /app/data/lakehouse /app/data/warehouse /app/data/reports \
+    && chown -R appuser:appgroup /app
+
+USER appuser
+
+ENTRYPOINT ["enterprise-platform"]
+CMD ["--validate-platform", "--json-summary"]

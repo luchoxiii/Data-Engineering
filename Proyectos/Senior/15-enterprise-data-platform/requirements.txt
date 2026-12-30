@@ -1,0 +1,6 @@
+# Dependencias verificadas — Proyecto 15: Enterprise Data Platform (Nivel Senior)
+python-dotenv>=1.0.1
+PyYAML>=6.0.2
+pyarrow>=17.0.0
+pytest>=8.3.0
+pytest-cov>=5.0.0

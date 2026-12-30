@@ -1,0 +1,2 @@
+[console_scripts]
+enterprise-platform = enterprise_platform.pipeline:main
