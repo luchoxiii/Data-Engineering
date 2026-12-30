@@ -10,13 +10,20 @@ from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Callable
 
 from .broker import BrokerMessage, InMemoryPartitionedBroker, StreamBroker
 from .config import StreamingConfig
 from .logger import get_logger
-from .schema import EventValidationError, ValidatedOrderEvent, parse_and_validate_event
+from .schema import (
+    CURRENCY_SCALES,
+    EventValidationError,
+    ValidatedOrderEvent,
+    currency_quantum,
+    parse_and_validate_event,
+)
 from .security import (
     dumps_json_bytes,
     redact_pii_payload,
@@ -210,7 +217,7 @@ def _consume_to_bigquery(
         valid_rows: list[dict[str, Any]] = []
         valid_row_ids: list[str] = []
         dlq_bq_rows: list[dict[str, Any]] = []
-        batch_window_agg: dict[tuple[str, str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+        batch_window_agg: dict[tuple[str, str, str], list[Any]] = defaultdict(lambda: [0, Decimal("0"), 0])
 
         for msg in messages:
             consumed += 1
@@ -297,7 +304,7 @@ def _consume_to_bigquery(
                     "store_id": event.store_id,
                     "region": event.region,
                     "currency": event.currency,
-                    "amount": event.amount,
+                    "amount": float(event.amount),
                     "event_ts": event.event_ts_iso,
                     "window_start_utc": win_start,
                     "ingested_utc": now_utc,
@@ -322,7 +329,7 @@ def _consume_to_bigquery(
                     "region": region,
                     "currency": currency,
                     "event_count": int(cnt),
-                    "total_amount": round(amt, 2),
+                    "total_amount": float(amt.quantize(currency_quantum(currency), rounding=ROUND_HALF_UP)),
                     "window_emitted_utc": emitted_utc,
                 }
                 for (w_start, region, currency), (cnt, amt, _late) in batch_window_agg.items()
@@ -413,8 +420,8 @@ def consume_and_process_stream(
             if not messages:
                 break
 
-            batch_window_agg: dict[tuple[str, str, str], list[float]] = defaultdict(
-                lambda: [0.0, 0.0, 0.0]
+            batch_window_agg: dict[tuple[str, str, str], list[Any]] = defaultdict(
+                lambda: [0, Decimal("0"), 0]
             )
 
             for msg in messages:
@@ -525,7 +532,7 @@ def consume_and_process_stream(
                             event.store_id,
                             event.region,
                             event.currency,
-                            event.amount,
+                            float(event.amount),
                             event.event_ts_iso,
                             win_start,
                             is_late,
@@ -585,16 +592,18 @@ def consume_and_process_stream(
             # Materializar métricas de ventanas tumbling (agrupadas por ventana, región y moneda)
             # en la MISMA transacción atómica que events_processed, ANTES de confirmar al broker.
             for (w_start, region, currency), (cnt, amt, late_cnt) in batch_window_agg.items():
+                scale = CURRENCY_SCALES.get(currency, 2)
+                quantized_total = float(amt.quantize(currency_quantum(currency), rounding=ROUND_HALF_UP))
                 conn.execute(
                     """
                     INSERT INTO window_metrics_1m (window_start_utc, region, currency, event_count, total_amount, late_events)
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(window_start_utc, region, currency) DO UPDATE SET
                         event_count = window_metrics_1m.event_count + excluded.event_count,
-                        total_amount = ROUND(window_metrics_1m.total_amount + excluded.total_amount, 2),
+                        total_amount = ROUND(window_metrics_1m.total_amount + excluded.total_amount, ?),
                         late_events = window_metrics_1m.late_events + excluded.late_events
                     """,
-                    (w_start, region, currency, int(cnt), round(amt, 2), int(late_cnt)),
+                    (w_start, region, currency, int(cnt), quantized_total, int(late_cnt), scale),
                 )
 
             conn.commit()

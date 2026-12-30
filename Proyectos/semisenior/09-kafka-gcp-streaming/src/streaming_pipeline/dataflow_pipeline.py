@@ -61,7 +61,7 @@ class ValidateAndRouteDoFn(_DoFnBase):  # type: ignore[misc]
                     "store_id": ev.store_id,
                     "region": ev.region,
                     "currency": ev.currency,
-                    "amount": ev.amount,
+                    "amount": float(ev.amount),
                     "event_ts": ev.event_ts_iso,
                     "ingested_utc": now_iso,
                 },

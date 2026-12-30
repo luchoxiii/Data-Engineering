@@ -683,3 +683,68 @@ def test_pubsub_defers_ack_until_commit_windows_segregated_by_currency_and_commi
     df_src = (PROJECT_ROOT / "src" / "streaming_pipeline" / "dataflow_pipeline.py").read_text(encoding="utf-8")
     assert "AccumulationMode.DISCARDING" in df_src
     assert '((ev["region"], ev["currency"])' in df_src
+
+
+def test_sub_unit_currency_amounts_rejected_and_decimal_rounding_exact(tmp_path: Path) -> None:
+    """Montos sub-unidad (0.001 USD, 0.004 EUR, 0.4 JPY) se rechazan a DLQ; Decimal ROUND_HALF_UP es exacto."""
+    from decimal import Decimal
+    from streaming_pipeline.schema import (
+        CURRENCY_SCALES,
+        EventValidationError,
+        parse_and_validate_event,
+    )
+    from streaming_pipeline.security import dumps_json_bytes
+
+    assert CURRENCY_SCALES["USD"] == 2
+    assert CURRENCY_SCALES["EUR"] == 2
+    assert CURRENCY_SCALES["CLP"] == 0
+    assert CURRENCY_SCALES["JPY"] == 0
+
+    def _make_payload(ev_id: str, currency: str, amount: object) -> bytes:
+        return dumps_json_bytes(
+            {
+                "event_id": ev_id,
+                "event_type": "order_created",
+                "order_id": f"ORD-{ev_id}",
+                "customer_id": "CUST-0001",
+                "store_id": "STR-001",
+                "region": "EUROPE",
+                "currency": currency,
+                "amount": amount,
+                "event_ts": "2025-03-01T12:00:00Z",
+                "schema_version": "1.0",
+            }
+        )
+
+    for ev_id, curr, amt in (
+        ("EVT-SUB-USD", "USD", 0.001),
+        ("EVT-SUB-EUR", "EUR", 0.004),
+        ("EVT-SUB-JPY", "JPY", 0.4),
+        ("EVT-SUB-CLP", "CLP", 0.49),
+    ):
+        with pytest.raises(EventValidationError, match="unidad mínima"):
+            parse_and_validate_event(_make_payload(ev_id, curr, amt))
+
+    ev_cent = parse_and_validate_event(_make_payload("EVT-OK-CENT", "USD", 0.01))
+    assert ev_cent.amount == Decimal("0.01")
+    ev_half_up = parse_and_validate_event(_make_payload("EVT-OK-HALFUP", "USD", 10.005))
+    assert ev_half_up.amount == Decimal("10.01")
+    ev_jpy = parse_and_validate_event(_make_payload("EVT-OK-JPY", "JPY", 100.5))
+    assert ev_jpy.amount == Decimal("101")
+
+    # End-to-end a través del consumidor: sub-unidad -> DLQ; válidos -> events_processed y window_metrics_1m exactos
+    cfg = _make_cfg(tmp_path)
+    broker = InMemoryPartitionedBroker(num_partitions=2)
+    broker.publish(cfg.main_topic, "STR-001", _make_payload("EVT-SUB-USD-1", "USD", 0.001))
+    broker.publish(cfg.main_topic, "STR-001", _make_payload("EVT-SUB-EUR-1", "EUR", 0.004))
+    broker.publish(cfg.main_topic, "STR-001", _make_payload("EVT-OK-USD-1", "USD", 0.01))
+    broker.publish(cfg.main_topic, "STR-001", _make_payload("EVT-OK-USD-2", "USD", 10.005))
+
+    rep = consume_and_process_stream(broker, cfg)
+    assert rep.events_processed_unique == 2
+    assert rep.dlq_routed == 2
+    with closing(sqlite3.connect(cfg.local_db_path)) as conn:
+        usd_total = conn.execute(
+            "SELECT total_amount FROM window_metrics_1m WHERE currency = 'USD'"
+        ).fetchone()[0]
+    assert usd_total == 10.02

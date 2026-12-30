@@ -50,7 +50,7 @@
     },
     "currency": {
       "type": "string",
-      "enum": ["USD", "EUR", "ARS", "BRL", "MXN"]
+      "enum": ["USD", "EUR", "GBP", "ARS", "BRL", "MXN", "COP", "CLP", "JPY"]
     },
     "amount": {
       "type": "number",

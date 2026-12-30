@@ -5,13 +5,25 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 from .security import loads_json_bytes, validate_event_size
 
 VALID_EVENT_TYPES = frozenset({"order_created", "payment_captured", "order_cancelled", "refund_issued"})
 VALID_REGIONS = frozenset({"LATAM_SOUTH", "LATAM_NORTH", "NORTH_AMERICA", "EUROPE"})
-VALID_CURRENCIES = frozenset({"USD", "EUR", "ARS", "BRL", "MXN"})
+CURRENCY_SCALES: dict[str, int] = {
+    "USD": 2,
+    "EUR": 2,
+    "GBP": 2,
+    "ARS": 2,
+    "BRL": 2,
+    "MXN": 2,
+    "COP": 2,
+    "CLP": 0,
+    "JPY": 0,
+}
+VALID_CURRENCIES = frozenset(CURRENCY_SCALES.keys())
 REQUIRED_FIELDS = frozenset(
     {
         "event_id",
@@ -27,7 +39,8 @@ REQUIRED_FIELDS = frozenset(
     }
 )
 ALLOWED_FIELDS = REQUIRED_FIELDS | {"notes"}
-MAX_AMOUNT = 1_000_000.0
+MAX_AMOUNT = Decimal("1000000")
+_ZERO_DECIMAL = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -39,7 +52,7 @@ class ValidatedOrderEvent:
     store_id: str
     region: str
     currency: str
-    amount: float
+    amount: Decimal
     event_ts: datetime
     event_ts_iso: str
     schema_version: str
@@ -48,6 +61,45 @@ class ValidatedOrderEvent:
 
 class EventValidationError(ValueError):
     """Error de validación de contrato/esquema de evento (enruta el mensaje a DLQ)."""
+
+
+def currency_quantum(currency: str) -> Decimal:
+    """Devuelve la unidad mínima (quantum Decimal) para la moneda especificada."""
+    scale = CURRENCY_SCALES.get(currency.upper())
+    if scale is None:
+        raise EventValidationError(f"currency fuera de dominio: '{currency}'")
+    return Decimal("1") if scale == 0 else Decimal("1").scaleb(-scale)
+
+
+def quantize_currency_amount(raw_amount: Any, currency: str) -> Decimal:
+    """Parsea y cuantiza un monto monetario con Decimal (ROUND_HALF_UP) y rechaza montos sub-unidad (<= 0)."""
+    if isinstance(raw_amount, bool) or not isinstance(raw_amount, (int, float, Decimal)):
+        raise EventValidationError("amount debe ser numérico.")
+
+    if isinstance(raw_amount, float):
+        if not math.isfinite(raw_amount):
+            raise EventValidationError(f"amount inválido o no finito: {raw_amount}")
+        try:
+            raw_dec = Decimal(str(raw_amount))
+        except InvalidOperation as exc:
+            raise EventValidationError(f"amount inválido: {raw_amount}") from exc
+    elif isinstance(raw_amount, Decimal):
+        if not raw_amount.is_finite():
+            raise EventValidationError(f"amount inválido o no finito: {raw_amount}")
+        raw_dec = raw_amount
+    else:
+        raw_dec = Decimal(raw_amount)
+
+    if raw_dec <= _ZERO_DECIMAL or raw_dec > MAX_AMOUNT:
+        raise EventValidationError(f"amount inválido o fuera de rango: {raw_amount}")
+
+    quantum = currency_quantum(currency)
+    quantized = raw_dec.quantize(quantum, rounding=ROUND_HALF_UP)
+    if quantized <= _ZERO_DECIMAL or quantized > MAX_AMOUNT:
+        raise EventValidationError(
+            f"amount menor a la unidad mínima de {currency} tras redondeo ({raw_amount} -> {quantized})"
+        )
+    return quantized
 
 
 def parse_and_validate_event(raw_payload: bytes, max_event_bytes: int = 65536) -> ValidatedOrderEvent:
@@ -103,12 +155,7 @@ def parse_and_validate_event(raw_payload: bytes, max_event_bytes: int = 65536) -
     if schema_version != "1.0":
         raise EventValidationError(f"schema_version no soportada: '{schema_version}'")
 
-    raw_amount: Any = obj.get("amount")
-    if isinstance(raw_amount, bool) or not isinstance(raw_amount, (int, float)):
-        raise EventValidationError("amount debe ser numérico.")
-    amount = float(raw_amount)
-    if not math.isfinite(amount) or amount <= 0.0 or amount > MAX_AMOUNT:
-        raise EventValidationError(f"amount inválido o fuera de rango: {raw_amount}")
+    amount = quantize_currency_amount(obj.get("amount"), currency)
 
     raw_ts = _req_str("event_ts", 10, 40)
     try:
@@ -132,7 +179,7 @@ def parse_and_validate_event(raw_payload: bytes, max_event_bytes: int = 65536) -
         store_id=store_id,
         region=region,
         currency=currency,
-        amount=round(amount, 2),
+        amount=amount,
         event_ts=parsed_ts,
         event_ts_iso=parsed_ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         schema_version=schema_version,
