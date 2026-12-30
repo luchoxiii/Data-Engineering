@@ -1,8 +1,21 @@
-"""Motor local de ejecución de DAGs con orden topológico, detección de ciclos, retries, timeouts y SLA."""
+"""Motor local de ejecución de DAGs con orden topológico, detección de ciclos, retries, timeouts y SLA.
+
+Semántica de timeouts y cancelación:
+- Modo por defecto (`TaskNode.isolate_process=False`): ejecuta tareas in-process en hilos
+  (rápido y sin overhead de serialización). Al agotarse `timeout_seconds`, activa el evento
+  cooperativo `context["_task_cancel_event"]` (`threading.Event`). Si una tarea ignora la
+  cancelación cooperativa, Python no puede interrumpir un hilo arbitrariamente, por lo que el
+  motor marca `TaskTimeoutError.still_running=True` y aborta reintentos para impedir solapamiento.
+- Modo aislado (`TaskNode.isolate_process=True`): ejecuta la tarea en un subproceso dedicado
+  creado con `multiprocessing.get_context("spawn")`. Al vencer `timeout_seconds`, el subproceso
+  se termina forzosamente (`Process.terminate()` seguido de `Process.kill()` si no responde),
+  garantizando que tareas no cooperativas no sigan ejecutándose en segundo plano.
+"""
 
 from __future__ import annotations
 
 import concurrent.futures
+import multiprocessing
 import threading
 import time
 from collections import deque
@@ -29,12 +42,28 @@ class TaskTimeoutError(TimeoutError):
 
 @dataclass(frozen=True)
 class TaskNode:
+    """Definición de una tarea en el DAG.
+
+    Attributes:
+        task_id: Identificador único de la tarea dentro del DAG.
+        callable_fn: Función ejecutable que recibe el diccionario `context`.
+        upstream_ids: Dependencias upstream que deben finalizar en SUCCESS.
+        retries: Número máximo de reintentos tras fallo o timeout limpio.
+        retry_backoff_ms: Backoff base en milisegundos entre reintentos.
+        timeout_seconds: Tiempo máximo permitido por intento.
+        isolate_process: Si es `False` (por defecto), ejecuta in-process en un hilo con
+            cancelación cooperativa mediante `context["_task_cancel_event"]`. Si es `True`,
+            ejecuta en un subproceso aislado (`spawn`) que es terminado forzosamente
+            (`terminate()` + `kill()`) al exceder `timeout_seconds`.
+    """
+
     task_id: str
     callable_fn: Callable[[dict[str, Any]], Any]
     upstream_ids: tuple[str, ...] = ()
     retries: int = 2
     retry_backoff_ms: int = 50
     timeout_seconds: float = 30.0
+    isolate_process: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,11 +123,122 @@ def topological_sort_tasks(tasks: list[TaskNode]) -> list[TaskNode]:
     return ordered
 
 
+def _isolated_process_worker(
+    fn: Callable[[dict[str, Any]], Any],
+    context: dict[str, Any],
+    result_conn: Any,
+) -> None:
+    """Entrypoint top-level (picklable bajo `spawn`) que ejecuta una tarea en subproceso aislado."""
+    try:
+        result_conn.send(("started", None, None))
+        output = fn(context)
+        result_conn.send(("ok", output, context))
+    except BaseException as exc:  # noqa: BLE001 - propagar fallos controlados al proceso padre
+        try:
+            result_conn.send(("err", f"{type(exc).__name__}: {exc}", None))
+        except OSError:
+            pass
+    finally:
+        try:
+            result_conn.close()
+        except OSError:
+            pass
+
+
+def _terminate_process_forcibly(proc: multiprocessing.process.BaseProcess) -> bool:
+    """Termina forzosamente un subproceso (`terminate()` + `kill()`) y devuelve si sigue vivo."""
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(timeout=0.5)
+    if proc.is_alive():
+        proc.kill()
+        proc.join(timeout=1.0)
+    return proc.is_alive()
+
+
+def _invoke_in_isolated_process(
+    fn: Callable[[dict[str, Any]], Any],
+    context: dict[str, Any],
+    timeout_seconds: float,
+) -> Any:
+    """Ejecuta `fn(context)` en un subproceso `spawn` y lo termina forzosamente al vencer el timeout."""
+    mp_ctx = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = mp_ctx.Pipe(duplex=False)
+    proc_context = {k: v for k, v in context.items() if k != "_task_cancel_event"}
+    proc = mp_ctx.Process(
+        target=_isolated_process_worker,
+        args=(fn, proc_context, child_conn),
+        daemon=True,
+    )
+    proc.start()
+    child_conn.close()
+
+    try:
+        # Espera acotada a que el subproceso `spawn` inicialice Python y señalice el inicio real de `fn`
+        startup_timeout = max(timeout_seconds, 10.0)
+        if not parent_conn.poll(startup_timeout):
+            still_alive = _terminate_process_forcibly(proc)
+            raise TaskTimeoutError(
+                f"El subproceso aislado excedió el tiempo de arranque ({startup_timeout:.2f}s) "
+                "y fue terminado forzosamente.",
+                still_running=still_alive,
+            )
+        try:
+            first_status, first_payload, first_ctx = parent_conn.recv()
+        except EOFError as exc:
+            proc.join(timeout=1.0)
+            raise RuntimeError(
+                f"El subproceso aislado terminó inesperadamente durante el arranque (exitcode={proc.exitcode})."
+            ) from exc
+
+        if first_status == "started":
+            if parent_conn.poll(timeout_seconds):
+                try:
+                    status, payload, updated_ctx = parent_conn.recv()
+                except EOFError as exc:
+                    proc.join(timeout=1.0)
+                    raise RuntimeError(
+                        f"El subproceso aislado terminó inesperadamente (exitcode={proc.exitcode})."
+                    ) from exc
+            else:
+                still_alive = _terminate_process_forcibly(proc)
+                raise TaskTimeoutError(
+                    f"La tarea aislada en subproceso excedió el timeout configurado ({timeout_seconds:.2f}s) "
+                    "y fue terminada forzosamente.",
+                    still_running=still_alive,
+                )
+        else:
+            status, payload, updated_ctx = first_status, first_payload, first_ctx
+
+        proc.join(timeout=1.0)
+        if status == "ok":
+            if isinstance(updated_ctx, dict):
+                context.update(updated_ctx)
+            return payload
+        raise RuntimeError(str(payload))
+    finally:
+        try:
+            parent_conn.close()
+        except OSError:
+            pass
+        if not proc.is_alive():
+            try:
+                proc.close()
+            except ValueError:
+                pass
+
+
 def _invoke_with_timeout(
     fn: Callable[[dict[str, Any]], Any],
     context: dict[str, Any],
     timeout_seconds: float,
 ) -> Any:
+    """Ejecuta `fn(context)` en hilo in-process con cancelación cooperativa vía `context['_task_cancel_event']`.
+
+    Las tareas ejecutadas en este modo deben consultar `context['_task_cancel_event']` periódicamente
+    para abortar limpiamente al vencer `timeout_seconds`. Para forzar la terminación de tareas no
+    cooperativas o bloqueantes, configurar `TaskNode(..., isolate_process=True)`.
+    """
     cancel_event = threading.Event()
     prev_cancel = context.get("_task_cancel_event")
     context["_task_cancel_event"] = cancel_event
@@ -144,7 +284,10 @@ def _run_single_task(
     for attempt in range(task.retries + 1):
         attempts = attempt + 1
         try:
-            output = _invoke_with_timeout(task.callable_fn, context, task.timeout_seconds)
+            if task.isolate_process:
+                output = _invoke_in_isolated_process(task.callable_fn, context, task.timeout_seconds)
+            else:
+                output = _invoke_with_timeout(task.callable_fn, context, task.timeout_seconds)
             succeeded = True
             break
         except TaskTimeoutError as exc:

@@ -696,3 +696,115 @@ def test_timeout_prevents_overlapping_retries_and_webhook_failure_is_recorded(
     assert {"HIGH_QUARANTINE_RATE", "WEBHOOK_DELIVERY_FAILED"}.issubset(codes)
 
 
+def _isolated_non_cooperative_sleep_task(ctx: dict) -> str:
+    """Tarea top-level (picklable para spawn) que ignora cancelación cooperativa y duerme tras registrar su PID."""
+    import os
+
+    Path(ctx["started_file"]).write_text(str(os.getpid()), encoding="utf-8")
+    time.sleep(5.0)
+    Path(ctx["side_effect_file"]).write_text("LATE_SIDE_EFFECT", encoding="utf-8")
+    return "should_never_finish"
+
+
+def _isolated_fast_success_task(ctx: dict) -> str:
+    ctx["isolated_marker"] = "propagated"
+    return "isolated_ok"
+
+
+def _is_pid_running(pid: int) -> bool:
+    import os
+
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)) == 0:
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def test_cooperative_cancel_and_isolated_process_forcible_timeout_termination(tmp_path: Path) -> None:
+    """Verifica cancelación cooperativa en hilo y terminación forzada real en subproceso aislado (spawn)."""
+    import os
+
+    # (a) Cancelación cooperativa en hilo respeta _task_cancel_event y evita efectos tardíos
+    coop_side_effect = tmp_path / "coop_side_effect.txt"
+    coop_cancelled = {"seen": False}
+
+    def _cooperative_task(ctx: dict) -> str:
+        cancel_ev = ctx["_task_cancel_event"]
+        if cancel_ev.wait(timeout=2.0):
+            coop_cancelled["seen"] = True
+            return "aborted_cleanly"
+        coop_side_effect.write_text("SHOULD_NOT_WRITE", encoding="utf-8")
+        return "done"
+
+    res_coop = execute_dag(
+        "coop_cancel_dag",
+        "run_coop_cancel",
+        "2025-03-01",
+        [TaskNode("coop_t", _cooperative_task, retries=0, timeout_seconds=0.05, isolate_process=False)],
+        {},
+    )
+    assert res_coop.status == "FAILED"
+    assert "TaskTimeoutError" in res_coop.task_results[0].error_message
+    assert coop_cancelled["seen"] is True
+    assert not coop_side_effect.exists()
+
+    # (b) isolate_process=True termina forzosamente una tarea no cooperativa al vencer timeout (sin trabajo residual)
+    started_file = tmp_path / "proc_started.pid"
+    side_effect_file = tmp_path / "proc_side_effect.txt"
+    res_iso = execute_dag(
+        "isolated_timeout_dag",
+        "run_iso_timeout",
+        "2025-03-01",
+        [
+            TaskNode(
+                "stubborn_isolated",
+                _isolated_non_cooperative_sleep_task,
+                retries=0,
+                timeout_seconds=0.35,
+                isolate_process=True,
+            )
+        ],
+        {"started_file": str(started_file), "side_effect_file": str(side_effect_file)},
+    )
+    assert res_iso.status == "FAILED"
+    assert res_iso.task_results[0].attempts == 1
+    assert "TaskTimeoutError" in res_iso.task_results[0].error_message
+    assert "terminada forzosamente" in res_iso.task_results[0].error_message
+    assert started_file.exists(), "El subproceso aislado debía haber iniciado antes del timeout"
+    child_pid = int(started_file.read_text(encoding="utf-8").strip())
+    assert child_pid != os.getpid()
+    assert not _is_pid_running(child_pid)
+    time.sleep(0.25)
+    assert not side_effect_file.exists()
+
+    # (c) isolate_process=True en camino feliz devuelve output y propaga actualizaciones al contexto
+    ctx_ok: dict = {}
+    res_ok = execute_dag(
+        "isolated_ok_dag",
+        "run_iso_ok",
+        "2025-03-01",
+        [TaskNode("fast_iso", _isolated_fast_success_task, retries=0, timeout_seconds=5.0, isolate_process=True)],
+        ctx_ok,
+    )
+    assert res_ok.status == "SUCCESS"
+    assert res_ok.task_results[0].output == "isolated_ok"
+    assert ctx_ok["isolated_marker"] == "propagated"
+
+
