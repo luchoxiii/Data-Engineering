@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 import re
 
@@ -76,11 +77,66 @@ MAX_FIELD_LENGTHS: dict[str, int] = {
 MAX_INT32: int = 2_147_483_647
 MAX_UNIT_PRICE: float = 9_999_999_999.99
 MAX_TOTAL_AMOUNT: float = 999_999_999_999.99
+MONEY_QUANTUM: Decimal = Decimal("0.01")
+MAX_UNIT_PRICE_DEC: Decimal = Decimal("9999999999.99")
+MAX_TOTAL_AMOUNT_DEC: Decimal = Decimal("999999999999.99")
 
 FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n")
 SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 
 NULL_SENTINELS: frozenset[str] = frozenset({"", "nan", "none", "null", "n/a", "na"})
+
+
+def _parse_finite_decimal(value: object) -> Decimal | None:
+    """Parsea un valor numérico finito a Decimal exacto; retorna None si es inválido o booleano."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, (int, np.integer)):
+        return Decimal(int(value))
+    if isinstance(value, (float, np.floating)):
+        fval = float(value)
+        if not np.isfinite(fval):
+            return None
+        return Decimal(str(fval))
+    if pd.isna(value):
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in NULL_SENTINELS:
+        return None
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    return dec if dec.is_finite() else None
+
+
+def _round_money_half_up(value: object) -> float:
+    """Aplica redondeo monetario comercial (`ROUND_HALF_UP` a `Decimal("0.01")`).
+
+    Regla monetaria comercial: cualquier empate de medio centavo (.xx5) se redondea
+    hacia arriba en magnitud (ej. 2.665 -> 2.67, 1.005 -> 1.01, 2.675 -> 2.68),
+    evitando el sesgo de round-half-to-even (banker's rounding) de IEEE-754 float.
+    """
+    dec = _parse_finite_decimal(value)
+    if dec is None:
+        return float("nan")
+    try:
+        return float(dec.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        return float("nan")
+
+
+def _compute_total_amount_half_up(
+    quantity: int, unit_price: float, discount_pct: float
+) -> float:
+    """Calcula `total_amount` en aritmética Decimal exacta con redondeo comercial ROUND_HALF_UP."""
+    qty_dec = Decimal(int(quantity))
+    price_dec = Decimal(str(unit_price))
+    discount_dec = Decimal(str(discount_pct))
+    raw_total = qty_dec * price_dec * (Decimal("100") - discount_dec) / Decimal("100")
+    return float(raw_total.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP))
 
 
 def sanitize_csv_value(value: object) -> object:
@@ -143,11 +199,20 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
 
     quantity_num = pd.to_numeric(df["quantity"], errors="coerce")
     unit_price_num = pd.to_numeric(df["unit_price"], errors="coerce")
-    unit_price_rounded = unit_price_num.round(2)
+    # Redondeo monetario comercial (ROUND_HALF_UP a 0.01) en lugar de float round-half-to-even
+    unit_price_rounded = pd.Series(
+        [_round_money_half_up(v) for v in df["unit_price"]],
+        index=df.index,
+        dtype="float64",
+    )
 
     discount_clean = _clean_text_series(df["discount_pct"])
     discount_num = pd.to_numeric(discount_clean, errors="coerce")
-    discount_rounded = discount_num.round(2)
+    discount_rounded = pd.Series(
+        [_round_money_half_up(v) for v in discount_clean],
+        index=df.index,
+        dtype="float64",
+    )
 
     # 3. Evaluación de reglas de calidad por fila
     reasons = pd.Series([""] * len(df), index=df.index, dtype="object")
@@ -178,6 +243,7 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
         unit_price_num.isna()
         | ~np.isfinite(unit_price_num)
         | (unit_price_num <= 0)
+        | unit_price_rounded.isna()
         | (unit_price_rounded <= 0)
         | (unit_price_rounded > MAX_UNIT_PRICE),
         "invalid_unit_price",
@@ -214,11 +280,18 @@ def transform_sales(raw_df: pd.DataFrame) -> TransformResult:
     valid_df["quantity"] = quantity_num.loc[~invalid_mask].astype(int)
     valid_df["unit_price"] = unit_price_rounded.loc[~invalid_mask]
     valid_df["discount_pct"] = discount_rounded.loc[~invalid_mask]
-    valid_df["total_amount"] = (
-        valid_df["quantity"]
-        * valid_df["unit_price"]
-        * (1.0 - valid_df["discount_pct"] / 100.0)
-    ).round(2)
+    valid_df["total_amount"] = pd.Series(
+        [
+            _compute_total_amount_half_up(q, p, d)
+            for q, p, d in zip(
+                valid_df["quantity"],
+                valid_df["unit_price"],
+                valid_df["discount_pct"],
+            )
+        ],
+        index=valid_df.index,
+        dtype="float64",
+    )
 
     # 6. Deduplicación por clave natural (conserva la última aparición)
     before_dedup = len(valid_df)

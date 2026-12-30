@@ -264,3 +264,86 @@ def test_get_logger_preserves_configured_log_level(monkeypatch) -> None:
             root.handlers[:] = saved_handlers
     finally:
         root.setLevel(orig_level)
+
+
+def test_transform_uses_commercial_round_half_up_for_half_cent_ties() -> None:
+    from retail_etl.transform import _round_money_half_up
+
+    # Empates exactos de medio centavo: ROUND_HALF_UP (comercial), no half-to-even
+    assert _round_money_half_up("2.665") == 2.67
+    assert _round_money_half_up("1.005") == 1.01
+    assert _round_money_half_up("2.675") == 2.68
+    assert _round_money_half_up(2.665) == 2.67
+
+    df = pd.DataFrame(
+        [
+            {
+                "transaction_id": "TX-TIE-1",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-01",
+                "product_name": "Half Cent A",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "2.665",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+            {
+                "transaction_id": "TX-TIE-2",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-02",
+                "product_name": "Half Cent B",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "1.005",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+            {
+                "transaction_id": "TX-TIE-3",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-03",
+                "product_name": "Half Cent C",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "2.675",
+                "discount_pct": "0",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+            {
+                # 1 * 5.33 * (1 - 50/100) = 2.665 -> debe redondear a 2.67 en total_amount
+                "transaction_id": "TX-TIE-4",
+                "sale_date": "2025-01-10",
+                "store_id": "STR-01",
+                "customer_id": "CUST-01",
+                "product_id": "PROD-04",
+                "product_name": "Half Cent Discounted Total",
+                "category": "Electronica",
+                "quantity": "1",
+                "unit_price": "5.33",
+                "discount_pct": "50",
+                "payment_method": "efectivo",
+                "source_file": "a.csv",
+            },
+        ]
+    )
+    result = transform_sales(df)
+    assert result.quarantine_df.empty
+    by_id = result.valid_df.set_index("transaction_id")
+    assert float(by_id.loc["TX-TIE-1", "unit_price"]) == 2.67
+    assert float(by_id.loc["TX-TIE-1", "total_amount"]) == 2.67
+    assert float(by_id.loc["TX-TIE-2", "unit_price"]) == 1.01
+    assert float(by_id.loc["TX-TIE-2", "total_amount"]) == 1.01
+    assert float(by_id.loc["TX-TIE-3", "unit_price"]) == 2.68
+    assert float(by_id.loc["TX-TIE-3", "total_amount"]) == 2.68
+    assert float(by_id.loc["TX-TIE-4", "unit_price"]) == 5.33
+    assert float(by_id.loc["TX-TIE-4", "total_amount"]) == 2.67
