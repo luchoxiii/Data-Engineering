@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 import psycopg
@@ -49,6 +50,19 @@ CREATE TABLE IF NOT EXISTS ingestion_runs (
 );
 """
 
+def _normalize_iso_utc(ts: str) -> str:
+    """Normaliza timestamps ISO-8601 a UTC fijo (`YYYY-MM-DDTHH:MM:SS.ffffffZ`) para comparación cronológica exacta."""
+    text = ts.strip()
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 # Consultas SQL estáticas por dialecto (sin f-strings / Bandit B608 clean)
 SQL_BY_DIALECT: dict[str, dict[str, str]] = {
     "sqlite": {
@@ -58,11 +72,17 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
                 metric_name, metric_value, unit, event_timestamp, extracted_at, payload_json
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (record_id) DO UPDATE SET
+                source_api      = EXCLUDED.source_api,
+                endpoint        = EXCLUDED.endpoint,
+                entity_type     = EXCLUDED.entity_type,
+                entity_key      = EXCLUDED.entity_key,
+                metric_name     = EXCLUDED.metric_name,
                 metric_value    = EXCLUDED.metric_value,
                 unit            = EXCLUDED.unit,
                 event_timestamp = EXCLUDED.event_timestamp,
                 extracted_at    = EXCLUDED.extracted_at,
                 payload_json    = EXCLUDED.payload_json
+            WHERE EXCLUDED.extracted_at >= unified_metrics.extracted_at
         """,
         "upsert_run": """
             INSERT INTO ingestion_runs (
@@ -90,11 +110,17 @@ SQL_BY_DIALECT: dict[str, dict[str, str]] = {
                 metric_name, metric_value, unit, event_timestamp, extracted_at, payload_json
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (record_id) DO UPDATE SET
+                source_api      = EXCLUDED.source_api,
+                endpoint        = EXCLUDED.endpoint,
+                entity_type     = EXCLUDED.entity_type,
+                entity_key      = EXCLUDED.entity_key,
+                metric_name     = EXCLUDED.metric_name,
                 metric_value    = EXCLUDED.metric_value,
                 unit            = EXCLUDED.unit,
                 event_timestamp = EXCLUDED.event_timestamp,
                 extracted_at    = EXCLUDED.extracted_at,
                 payload_json    = EXCLUDED.payload_json
+            WHERE EXCLUDED.extracted_at >= api_hub.unified_metrics.extracted_at
         """,
         "upsert_run": """
             INSERT INTO api_hub.ingestion_runs (
@@ -186,7 +212,7 @@ class UnifiedMetricsRepository:
                 float(r.metric_value),
                 r.unit,
                 r.event_timestamp,
-                r.extracted_at,
+                _normalize_iso_utc(r.extracted_at),
                 r.payload_json,
             )
             for r in records
@@ -231,7 +257,7 @@ BIGQUERY_MERGE_SQL_TEMPLATE = """
 MERGE `__TARGET_TABLE__` AS T
 USING `__STAGING_TABLE__` AS S
 ON T.record_id = S.record_id
-WHEN MATCHED THEN
+WHEN MATCHED AND S.extracted_at >= T.extracted_at THEN
   UPDATE SET
     source_api      = S.source_api,
     endpoint        = S.endpoint,
@@ -273,12 +299,16 @@ def export_records_to_bigquery(
         )
 
     # Deduplicar por record_id conservando la extracción más reciente antes de enviar a BigQuery
-    dedup_by_id: dict[str, UnifiedRecord] = {}
+    dedup_by_id: dict[str, tuple[str, UnifiedRecord]] = {}
     for rec in records:
+        norm_ts = _normalize_iso_utc(rec.extracted_at)
         prev = dedup_by_id.get(rec.record_id)
-        if prev is None or rec.extracted_at >= prev.extracted_at:
-            dedup_by_id[rec.record_id] = rec
-    rows = [asdict(r) for r in dedup_by_id.values()]
+        if prev is None or norm_ts >= prev[0]:
+            dedup_by_id[rec.record_id] = (norm_ts, rec)
+    rows = [
+        {**asdict(rec), "extracted_at": norm_ts}
+        for norm_ts, rec in dedup_by_id.values()
+    ]
 
     dataset_id = f"{bq_config.project_id}.{bq_config.dataset}"
     table_id = f"{dataset_id}.{bq_config.table}"

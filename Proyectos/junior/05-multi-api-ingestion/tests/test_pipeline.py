@@ -128,7 +128,7 @@ def test_export_records_to_bigquery_with_mock_client(tmp_path: Path) -> None:
     assert mock_bq.query.call_args.kwargs.get("location") == "EU"
     assert "MERGE `demo-proj.ds.tbl` AS T" in merge_sql
     assert "ON T.record_id = S.record_id" in merge_sql
-    assert "WHEN MATCHED THEN" in merge_sql
+    assert "WHEN MATCHED AND S.extracted_at >= T.extracted_at THEN" in merge_sql
     assert "WHEN NOT MATCHED THEN" in merge_sql
     mock_bq.delete_table.assert_called_once_with(staged_table_id, not_found_ok=True)
     mock_bq.insert_rows_json.assert_not_called()
@@ -186,3 +186,88 @@ def test_fx_connector_skips_invalid_rates_and_cli_handles_config_errors(tmp_path
 
     # CLI con --backend postgres sin POSTGRES_PASSWORD retorna exit code 1 sin traceback crudo
     assert main(["--offline-demo", "--backend", "postgres"]) == 1
+
+
+def test_upsert_does_not_overwrite_newer_extraction_with_stale_record(tmp_path: Path) -> None:
+    from multi_api.models import UnifiedRecord
+
+    cfg = _make_config(tmp_path)
+    repo = UnifiedMetricsRepository(cfg)
+    repo.init_schema()
+
+    rec_newer = UnifiedRecord(
+        record_id="frankfurter_fx:USD_EUR:2025-03-10",
+        source_api="frankfurter_fx",
+        endpoint=cfg.fx_url,
+        entity_type="currency_pair",
+        entity_key="USD_EUR",
+        metric_name="exchange_rate",
+        metric_value=0.92,
+        unit="EUR",
+        event_timestamp="2025-03-10T00:00:00Z",
+        extracted_at="2025-03-10T12:00:00Z",
+        payload_json='{"version":"2025-03-10","rate":0.92}',
+    )
+    rec_stale = UnifiedRecord(
+        record_id="frankfurter_fx:USD_EUR:2025-03-10",
+        source_api="frankfurter_fx",
+        endpoint=cfg.fx_url,
+        entity_type="currency_pair",
+        entity_key="USD_EUR",
+        metric_name="exchange_rate",
+        metric_value=0.88,
+        unit="EUR",
+        event_timestamp="2025-03-10T00:00:00Z",
+        extracted_at="2025-03-09T12:00:00Z",
+        payload_json='{"version":"2025-03-09-stale","rate":0.88}',
+    )
+    rec_stale_tz = UnifiedRecord(
+        record_id="frankfurter_fx:USD_EUR:2025-03-10",
+        source_api="frankfurter_fx",
+        endpoint=cfg.fx_url,
+        entity_type="currency_pair",
+        entity_key="USD_EUR",
+        metric_name="exchange_rate",
+        metric_value=0.89,
+        unit="EUR",
+        event_timestamp="2025-03-10T00:00:00Z",
+        extracted_at="2025-03-10T13:00:00+02:00",  # 11:00:00Z < 12:00:00Z
+        payload_json='{"version":"stale-tz","rate":0.89}',
+    )
+    rec_latest = UnifiedRecord(
+        record_id="frankfurter_fx:USD_EUR:2025-03-10",
+        source_api="frankfurter_fx",
+        endpoint=cfg.fx_url,
+        entity_type="currency_pair",
+        entity_key="USD_EUR",
+        metric_name="exchange_rate",
+        metric_value=0.95,
+        unit="EUR",
+        event_timestamp="2025-03-10T00:00:00Z",
+        extracted_at="2025-03-11T12:00:00Z",
+        payload_json='{"version":"2025-03-11","rate":0.95}',
+    )
+
+    repo.upsert_records([rec_newer])
+    repo.upsert_records([rec_stale])
+    repo.upsert_records([rec_stale_tz])
+
+    with sqlite3.connect(cfg.sqlite_db_path) as conn:
+        val, ts, payload = conn.execute(
+            "SELECT metric_value, extracted_at, payload_json FROM unified_metrics WHERE record_id = ?",
+            (rec_newer.record_id,),
+        ).fetchone()
+    assert float(val) == 0.92
+    assert ts == "2025-03-10T12:00:00.000000Z"
+    assert payload == '{"version":"2025-03-10","rate":0.92}'
+
+    # Una extracción más reciente (2025-03-11T12:00:00Z) SÍ actualiza
+    repo.upsert_records([rec_latest])
+    with sqlite3.connect(cfg.sqlite_db_path) as conn:
+        val2, ts2, payload2 = conn.execute(
+            "SELECT metric_value, extracted_at, payload_json FROM unified_metrics WHERE record_id = ?",
+            (rec_newer.record_id,),
+        ).fetchone()
+    assert float(val2) == 0.95
+    assert ts2 == "2025-03-11T12:00:00.000000Z"
+    assert payload2 == '{"version":"2025-03-11","rate":0.95}'
