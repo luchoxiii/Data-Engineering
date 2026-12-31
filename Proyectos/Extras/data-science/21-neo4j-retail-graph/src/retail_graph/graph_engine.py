@@ -19,6 +19,7 @@ SAFE_STORE_ID_RE = re.compile(r"^STR-[A-Za-z0-9_-]{1,24}$")
 SAFE_TEXT_RE = re.compile(r"^[A-Za-z0-9 _.,&/+()-]{2,80}$")
 VALID_SEGMENTS = frozenset({"vip", "loyal", "regular", "new"})
 VALID_CHANNELS = frozenset({"ecommerce", "mobile_app", "flagship_pos", "pos", "web"})
+VALID_CURRENCIES = frozenset({"USD", "EUR", "GBP", "ARS", "MXN", "BRL", "CLP", "COP"})
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,10 @@ class ETLResult:
     duplicates_skipped: int
 
 
+def _clean_str(val: Any) -> str:
+    return "" if val is None else str(val).strip()
+
+
 def validate_and_clean_order_lines(
     raw_rows: list[dict[str, Any]],
     *,
@@ -107,21 +112,23 @@ def validate_and_clean_order_lines(
     valid: list[CleanOrderLine] = []
     quarantine: list[QuarantineRecord] = []
     seen_keys: set[tuple[str, str]] = set()
+    order_headers: dict[str, tuple[str, str, str, str, str]] = {}
     duplicates = 0
 
     for row in raw_rows:
-        oid = str(row.get("order_id", "")).strip()
-        cid = str(row.get("customer_id", "")).strip()
-        pid = str(row.get("product_id", "")).strip()
-        sid = str(row.get("store_id", "")).strip()
-        email = str(row.get("customer_email", "")).strip()
-        seg = str(row.get("segment", "")).strip().lower()
-        chan = str(row.get("channel", "")).strip().lower()
-        country = str(row.get("country", "")).strip().upper()
-        pname = str(row.get("product_name", "")).strip()
-        cat = str(row.get("category", "")).strip()
-        curr = str(row.get("currency", "USD")).strip().upper()
-        raw_ts = str(row.get("order_ts", "")).strip()
+        oid = _clean_str(row.get("order_id"))
+        cid = _clean_str(row.get("customer_id"))
+        pid = _clean_str(row.get("product_id"))
+        sid = _clean_str(row.get("store_id"))
+        email = _clean_str(row.get("customer_email"))
+        seg = _clean_str(row.get("segment")).lower()
+        chan = _clean_str(row.get("channel")).lower()
+        country = _clean_str(row.get("country")).upper()
+        pname = _clean_str(row.get("product_name"))
+        cat = _clean_str(row.get("category"))
+        raw_curr = row.get("currency")
+        curr = "USD" if raw_curr is None else _clean_str(raw_curr).upper()
+        raw_ts = _clean_str(row.get("order_ts"))
 
         def _reject(reason: str) -> None:
             quarantine.append(
@@ -156,6 +163,9 @@ def validate_and_clean_order_lines(
         if len(country) != 2 or not country.isalpha():
             _reject(f"country ISO-2 inválido: '{country}'")
             continue
+        if curr not in VALID_CURRENCIES:
+            _reject(f"currency ISO-4217 no soportada: '{curr[:16]}'")
+            continue
         if (
             not SAFE_TEXT_RE.match(pname)
             or not SAFE_TEXT_RE.match(cat)
@@ -174,14 +184,15 @@ def validate_and_clean_order_lines(
             _reject(f"unit_price_usd no numérico: {raw_price}")
             continue
         price = float(raw_price)
-        if not math.isfinite(price) or price <= 0.0 or price > 100_000.0:
-            _reject(f"unit_price_usd fuera de rango: {raw_price}")
+        rounded_price = round(price, 2)
+        if not math.isfinite(price) or price <= 0.0 or rounded_price <= 0.0 or rounded_price > 100_000.0:
+            _reject(f"unit_price_usd fuera de rango o se redondea a cero: {raw_price}")
             continue
 
         try:
             dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
             dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-            norm_ts = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            norm_ts = dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         except ValueError:
             _reject(f"order_ts ISO-8601 inválido: '{raw_ts[:32]}'")
             continue
@@ -190,7 +201,16 @@ def validate_and_clean_order_lines(
         if dedup_key in seen_keys:
             duplicates += 1
             continue
+        header_sig = (cid, sid, chan, curr, norm_ts)
+        prev_header = order_headers.get(oid)
+        if prev_header is not None and prev_header != header_sig:
+            _reject(
+                f"pedido inconsistente en cabecera de order_id '{oid}': "
+                f"{header_sig} != {prev_header}"
+            )
+            continue
         seen_keys.add(dedup_key)
+        order_headers[oid] = header_sig
 
         valid.append(
             CleanOrderLine(
@@ -205,9 +225,9 @@ def validate_and_clean_order_lines(
                 product_name=pname,
                 category=cat,
                 quantity=raw_qty,
-                unit_price_usd=round(price, 2),
-                line_total_usd=round(raw_qty * price, 2),
-                currency=curr[:3],
+                unit_price_usd=rounded_price,
+                line_total_usd=round(raw_qty * rounded_price, 2),
+                currency=curr,
                 order_ts=norm_ts,
             )
         )
@@ -232,8 +252,15 @@ class InMemoryRetailGraph:
         self.modularity_q: float = 0.0
 
     def merge_order_lines(self, lines: list[CleanOrderLine]) -> None:
-        """Aplica semántica MERGE idempotente equivalente a cypher/02_load_retail_graph.cypher."""
+        """Aplica semántica MERGE idempotente verificando consistencia de cabecera por order_id."""
         for ln in lines:
+            incoming_order = (ln.customer_id, ln.store_id, ln.order_ts)
+            existing_order = self.orders.get(ln.order_id)
+            if existing_order is not None and existing_order != incoming_order:
+                raise ValueError(
+                    f"Pedido inconsistente en merge_order_lines para '{ln.order_id}': "
+                    f"existente={existing_order} vs entrante={incoming_order}"
+                )
             self.customers[ln.customer_id] = CustomerNode(
                 customer_id=ln.customer_id,
                 email_sha256=ln.email_sha256,
@@ -251,7 +278,7 @@ class InMemoryRetailGraph:
             )
             self.categories.add(ln.category)
             self.stores[ln.store_id] = (ln.channel, ln.country)
-            self.orders[ln.order_id] = (ln.customer_id, ln.store_id, ln.order_ts)
+            self.orders[ln.order_id] = incoming_order
             self.order_products[ln.order_id][ln.product_id] = (ln.quantity, ln.line_total_usd)
             self.customer_products[ln.customer_id].add(ln.product_id)
             self.product_orders[ln.product_id].add(ln.order_id)
@@ -294,26 +321,39 @@ class InMemoryRetailGraph:
         min_similarity: float = 0.15,
         top_k_neighbors: int = 10,
     ) -> dict[str, list[tuple[str, float]]]:
-        """Calcula similitud exacta de Jaccard entre clientes sobre productos comprados (gds.nodeSimilarity)."""
+        """Calcula similitud exacta de Jaccard entre clientes usando bitmasks nativos bit_count() (gds.nodeSimilarity)."""
         cids = sorted(self.customer_products.keys())
         neighbors: dict[str, list[tuple[str, float]]] = {c: [] for c in cids}
+        prod_bit = {pid: (1 << idx) for idx, pid in enumerate(sorted(self.products.keys()))}
+        masks: list[int] = []
+        sizes: list[int] = []
+        for cid in cids:
+            m = 0
+            prods = self.customer_products[cid]
+            for pid in prods:
+                bit = prod_bit.get(pid)
+                if bit is not None:
+                    m |= bit
+            masks.append(m)
+            sizes.append(m.bit_count())
 
-        for i, c1 in enumerate(cids):
-            p1 = self.customer_products[c1]
-            if not p1:
+        n = len(cids)
+        for i in range(n):
+            m1 = masks[i]
+            if not m1:
                 continue
-            for c2 in cids[i + 1 :]:
-                p2 = self.customer_products[c2]
-                if not p2:
+            s1 = sizes[i]
+            c1 = cids[i]
+            nb1 = neighbors[c1]
+            for j in range(i + 1, n):
+                inter = (m1 & masks[j]).bit_count()
+                if not inter:
                     continue
-                inter = len(p1 & p2)
-                if inter == 0:
-                    continue
-                union = len(p1 | p2)
-                score = inter / union
+                score = inter / (s1 + sizes[j] - inter)
                 if score >= min_similarity:
                     rscore = round(score, 6)
-                    neighbors[c1].append((c2, rscore))
+                    c2 = cids[j]
+                    nb1.append((c2, rscore))
                     neighbors[c2].append((c1, rscore))
 
         for cid in cids:
@@ -566,7 +606,12 @@ class InMemoryRetailGraph:
 
     def summary_counts(self) -> dict[str, int]:
         contains_edges = sum(len(prods) for prods in self.order_products.values())
-        sim_edges = sum(len(v) for v in self.customer_similarity.values()) // 2
+        unique_sim_pairs = {
+            (min(u, v), max(u, v))
+            for u, neighbors in self.customer_similarity.items()
+            for v, _score in neighbors
+            if u != v
+        }
         return {
             "customers": len(self.customers),
             "orders": len(self.orders),
@@ -575,5 +620,5 @@ class InMemoryRetailGraph:
             "stores": len(self.stores),
             "contains_edges": contains_edges,
             "copurchase_edges": len(self.copurchase_edges),
-            "similarity_edges": sim_edges,
+            "similarity_edges": len(unique_sim_pairs),
         }

@@ -95,7 +95,7 @@ def validate_graph_artifacts(project_root: Path) -> GraphValidationReport:
     else:
         errors.append("Falta cypher/04_recommendations_and_bi.cypher")
 
-    # 5. Compose Neo4j 5 endurecido OWASP A05 (con user no-root compatible con cap_drop: ALL)
+    # 5. Compose Neo4j 5 endurecido OWASP A05 (cap_drop ALL + mínimas caps de init para drop a UID 7474)
     compose = root / "compose.yaml"
     if compose.exists():
         craw = compose.read_text(encoding="utf-8")
@@ -106,11 +106,13 @@ def validate_graph_artifacts(project_root: Path) -> GraphValidationReport:
                 m in craw
                 for m in (
                     "docker.io/library/neo4j:5.",
-                    'user: "7474:7474"',
                     "127.0.0.1:7474:7474",
                     "127.0.0.1:7687:7687",
                     "no-new-privileges:true",
                     "cap_drop",
+                    "cap_add",
+                    "CHOWN",
+                    "SETUID",
                     "graph-data-science",
                     "${NEO4J_AUTH:?",
                 )
@@ -118,7 +120,7 @@ def validate_graph_artifacts(project_root: Path) -> GraphValidationReport:
         ):
             checks.append("compose_neo4j5_gds_hardened_owasp_a05")
         else:
-            errors.append("compose.yaml sin endurecimiento OWASP A05, user 7474:7474 o plugin GDS.")
+            errors.append("compose.yaml sin endurecimiento OWASP A05 (cap_drop/cap_add) o plugin GDS.")
     else:
         errors.append("Falta compose.yaml")
 

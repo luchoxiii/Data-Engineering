@@ -46,13 +46,16 @@ MERGE (o)-[r:CONTAINS]->(p)
 SET r.quantity = toInteger(row.quantity),
     r.line_total_usd = toFloat(row.line_total_usd);
 
-// 2. Limpiar proyección previa CO_PURCHASED y reconstruir aristas dirigidas canónicas (p1.product_id < p2.product_id)
-MATCH ()-[old_cp:CO_PURCHASED]->()
-DELETE old_cp;
-
+// 2. Reconstruir aristas dirigidas canónicas CO_PURCHASED etiquetadas con $run_token ANTES de podar obsoletas
 MATCH (p1:Product)<-[:CONTAINS]-(o:Order)-[:CONTAINS]->(p2:Product)
 WHERE p1.product_id < p2.product_id
 WITH p1, p2, count(DISTINCT o) AS pair_orders
 WHERE pair_orders >= $min_support
 MERGE (p1)-[cp:CO_PURCHASED]->(p2)
-SET cp.weight = pair_orders;
+SET cp.weight = pair_orders,
+    cp.run_token = $run_token;
+
+// 3. Podar únicamente relaciones CO_PURCHASED obsoletas tras completar el MERGE (sin borrado global previo)
+MATCH (:Product)-[old_cp:CO_PURCHASED]->(:Product)
+WHERE old_cp.run_token IS NULL OR old_cp.run_token <> $run_token
+DELETE old_cp;

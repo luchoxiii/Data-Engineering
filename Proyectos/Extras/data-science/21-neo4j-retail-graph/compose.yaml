@@ -5,11 +5,15 @@ services:
   neo4j:
     image: docker.io/library/neo4j:5.26.0-community
     restart: unless-stopped
-    user: "7474:7474"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
     ports:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"

@@ -3,11 +3,9 @@
 // Usa la proyección Cypher moderna gds.graph.project (sin id() ni .cypher deprecados).
 // ============================================================================
 
-// 1. Limpiar proyecciones previas y aristas SIMILAR_TO obsoletas (idempotencia)
+// 1. Limpiar proyecciones previas en memoria GDS (sin borrar aristas SIMILAR_TO antes de recalcular)
 CALL gds.graph.drop('retail_customer_product', false) YIELD graphName AS dropped1;
 CALL gds.graph.drop('retail_product_copurchase', false) YIELD graphName AS dropped2;
-MATCH ()-[old_sim:SIMILAR_TO]->()
-DELETE old_sim;
 
 // 2. Proyección bipartita moderna Customer -> Product (a través de Order) para Jaccard
 MATCH (c:Customer)-[:PLACED]->(:Order)-[:CONTAINS]->(p:Product)
@@ -24,7 +22,10 @@ WITH gds.graph.project(
 ) AS g
 RETURN g.graphName AS graphName, g.nodeCount AS nodeCount, g.relationshipCount AS relationshipCount;
 
-// 3. Similitud de Jaccard entre clientes (SIMILAR_TO)
+// 3. Marcar aristas SIMILAR_TO previas como obsoletas, escribir nuevas con GDS y podar solo las marcadas
+MATCH (:Customer)-[old_sim:SIMILAR_TO]->(:Customer)
+SET old_sim._stale = true;
+
 CALL gds.nodeSimilarity.write('retail_customer_product', {
     similarityMetric: 'JACCARD',
     similarityCutoff: $min_similarity,
@@ -32,6 +33,10 @@ CALL gds.nodeSimilarity.write('retail_customer_product', {
     writeRelationshipType: 'SIMILAR_TO',
     writeProperty: 'jaccard_score'
 }) YIELD nodesCompared, relationshipsWritten;
+
+MATCH (:Customer)-[old_sim:SIMILAR_TO]->(:Customer)
+WHERE old_sim._stale = true
+DELETE old_sim;
 
 // 4. Proyección no dirigida Product -[CO_PURCHASED]- Product para Louvain y PageRank
 CALL gds.graph.project(

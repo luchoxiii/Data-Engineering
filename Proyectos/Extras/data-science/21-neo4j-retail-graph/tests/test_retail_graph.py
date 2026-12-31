@@ -418,3 +418,149 @@ def test_generator_bounds_and_deterministic_seed() -> None:
     assert r1 == r2 and s1 == s2
     with pytest.raises(ValueError):
         generate_retail_order_lines(total_orders=5)
+
+
+def test_none_fields_order_owner_conflict_and_inverted_jaccard_stress() -> None:
+    base_row = {
+        "order_id": "ORD-9001",
+        "customer_id": "CUST-01",
+        "customer_email": "u1@retail-graph.example",
+        "segment": "vip",
+        "store_id": "STR-01",
+        "channel": "ecommerce",
+        "country": "AR",
+        "product_id": "PRD-101",
+        "product_name": "Espresso Beans",
+        "category": "Coffee",
+        "quantity": 1,
+        "unit_price_usd": 20.0,
+        "currency": "USD",
+        "order_ts": "2025-04-01T10:00:00Z",
+    }
+    rows = [
+        base_row,
+        # None no debe convertirse en string literal "None"
+        {**base_row, "order_id": "ORD-9002", "product_name": None, "category": None},
+        # Conflicto de propietario: mismo order_id con distinto customer_id debe ir a cuarentena
+        {**base_row, "customer_id": "CUST-02", "product_id": "PRD-102", "product_name": "Oat Milk"},
+    ]
+    etl = validate_and_clean_order_lines(rows)
+    assert len(etl.valid_lines) == 1
+    assert len(etl.quarantine) == 2
+
+    # Stress con 300 clientes / 1500 órdenes y paridad exacta del índice invertido Jaccard
+    raw, _ = generate_retail_order_lines(total_orders=1500, num_customers=300, seed=42)
+    etl_s = validate_and_clean_order_lines(raw)
+    g = InMemoryRetailGraph()
+    g.merge_order_lines(etl_s.valid_lines)
+    g.build_copurchase_edges(min_support=2)
+    sim = g.compute_customer_jaccard_similarity(min_similarity=0.15, top_k_neighbors=10)
+    assert len(sim) == len(g.customers)
+    # Verificar exactitud matemática contra fórmula de conjuntos sobre una muestra
+    sample_c = next(c for c, nbs in sim.items() if nbs)
+    nb_c, nb_score = sim[sample_c][0]
+    p1, p2 = g.customer_products[sample_c], g.customer_products[nb_c]
+    expected = round(len(p1 & p2) / len(p1 | p2), 6)
+    assert nb_score == expected
+
+
+def test_inconsistent_order_headers_and_no_global_predelete_in_cypher() -> None:
+    base_row = {
+        "order_id": "ORD-7701",
+        "customer_id": "CUST-01",
+        "customer_email": "u1@retail-graph.example",
+        "segment": "vip",
+        "store_id": "STR-01",
+        "channel": "ecommerce",
+        "country": "AR",
+        "product_id": "PRD-101",
+        "product_name": "Espresso Beans",
+        "category": "Coffee",
+        "quantity": 1,
+        "unit_price_usd": 20.0,
+        "currency": "USD",
+        "order_ts": "2025-04-01T10:00:00Z",
+    }
+    rows = [
+        base_row,
+        # Misma orden con distinta tienda -> pedido inconsistente a cuarentena
+        {**base_row, "product_id": "PRD-102", "product_name": "Oat Milk", "store_id": "STR-02"},
+        # Misma orden con distinta moneda -> pedido inconsistente a cuarentena
+        {**base_row, "product_id": "PRD-103", "product_name": "Croissant", "currency": "EUR"},
+        # Misma orden con distinta fecha -> pedido inconsistente a cuarentena
+        {**base_row, "product_id": "PRD-104", "product_name": "Dripper", "order_ts": "2025-04-05T10:00:00Z"},
+        # Misma orden consistente -> válida
+        {**base_row, "product_id": "PRD-105", "product_name": "Filters"},
+    ]
+    etl = validate_and_clean_order_lines(rows)
+    assert len(etl.valid_lines) == 2
+    assert len(etl.quarantine) == 3
+    assert all("pedido inconsistente" in q.error_reason for q in etl.quarantine)
+
+    # En memoria, intentar mezclar en un segundo lote la misma orden con otra tienda debe fallar explícitamente
+    g = InMemoryRetailGraph()
+    g.merge_order_lines(etl.valid_lines)
+    conflicting = validate_and_clean_order_lines([{**base_row, "store_id": "STR-02", "product_id": "PRD-106"}]).valid_lines
+    with pytest.raises(ValueError, match="Pedido inconsistente"):
+        g.merge_order_lines(conflicting)
+
+    # Los scripts Cypher no deben ejecutar borrado global previo; la poda ocurre DESPUÉS de reconstruir
+    c2 = (PROJECT_ROOT / "cypher" / "02_load_retail_graph.cypher").read_text(encoding="utf-8")
+    c3 = (PROJECT_ROOT / "cypher" / "03_gds_similarity_louvain.cypher").read_text(encoding="utf-8")
+    assert c2.index("MERGE (p1)-[cp:CO_PURCHASED]->(p2)") < c2.index("DELETE old_cp")
+    assert "MATCH ()-[old_cp:CO_PURCHASED]->()" not in c2
+    assert c3.index("gds.nodeSimilarity.write") < c3.index("DELETE old_sim")
+    assert "MATCH ()-[old_sim:SIMILAR_TO]->()" not in c3
+
+
+def test_currency_allowlist_rejects_usdx_without_silent_truncation() -> None:
+    base_row = {
+        "order_id": "ORD-CURR-1",
+        "customer_id": "CUST-01",
+        "customer_email": "curr@retail-graph.example",
+        "segment": "vip",
+        "store_id": "STR-01",
+        "channel": "ecommerce",
+        "country": "AR",
+        "product_id": "PRD-101",
+        "product_name": "Espresso Beans",
+        "category": "Coffee",
+        "quantity": 1,
+        "unit_price_usd": 20.0,
+        "currency": "USDX",
+        "order_ts": "2025-04-01T10:00:00Z",
+    }
+    rows = [
+        base_row,
+        {**base_row, "order_id": "ORD-CURR-2", "currency": "XYZ"},
+        {**base_row, "order_id": "ORD-CURR-3", "currency": "   "},
+        {**base_row, "order_id": "ORD-CURR-4", "currency": "eur"},
+    ]
+    etl = validate_and_clean_order_lines(rows)
+    assert len(etl.valid_lines) == 1
+    assert etl.valid_lines[0].order_id == "ORD-CURR-4"
+    assert etl.valid_lines[0].currency == "EUR"
+    assert len(etl.quarantine) == 3
+    assert all("currency" in q.error_reason for q in etl.quarantine)
+    assert all(ln.currency != "USD" for ln in etl.valid_lines)
+
+
+def test_generator_rejects_zero_or_invalid_num_customers_with_clear_error() -> None:
+    with pytest.raises(ValueError, match="num_customers"):
+        generate_retail_order_lines(total_orders=20, num_customers=0)
+    with pytest.raises(ValueError, match="num_customers"):
+        generate_retail_order_lines(total_orders=20, num_customers=-5)
+    with pytest.raises(ValueError, match="num_customers"):
+        generate_retail_order_lines(total_orders=20, num_customers=False)  # type: ignore[arg-type]
+
+
+def test_summary_counts_asymmetric_and_symmetric_similarity_pairs_accurately() -> None:
+    g = InMemoryRetailGraph()
+    # Asymmetric A -> B (without B -> A) plus symmetric C <-> D => 2 unique undirected pairs (not 3 // 2 == 1)
+    g.customer_similarity = {
+        "CUST-A": [("CUST-B", 0.75)],
+        "CUST-B": [],
+        "CUST-C": [("CUST-D", 0.85)],
+        "CUST-D": [("CUST-C", 0.85)],
+    }
+    assert g.summary_counts()["similarity_edges"] == 2

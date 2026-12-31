@@ -6,6 +6,7 @@ from dataclasses import asdict
 from importlib import resources as importlib_resources
 from pathlib import Path
 from typing import Any
+import uuid
 
 from .config import RetailGraphConfig
 from .graph_engine import CleanOrderLine, RecommendationItem
@@ -92,21 +93,25 @@ class Neo4jGraphAdapter:
         return len(outputs)
 
     def load_order_lines(self, lines: list[CleanOrderLine]) -> None:
-        """Carga en lotes <=500 filas con UNWIND $rows AS row MERGE y reconstruye aristas CO_PURCHASED."""
+        """Carga en lotes <=500 filas con UNWIND $rows AS row MERGE y reconstruye CO_PURCHASED en dos fases con $run_token."""
         stmts = split_cypher_statements(self._read_cypher("02_load_retail_graph.cypher"))
         load_stmt = stmts[0]
         post_stmts = stmts[1:]
+        run_token = str(uuid.uuid4())
 
         dict_rows = [asdict(ln) for ln in lines]
+
         def _exec_all(runner: Any) -> None:
             for idx in range(0, len(dict_rows), NEO4J_BATCH_SIZE):
                 batch = dict_rows[idx : idx + NEO4J_BATCH_SIZE]
                 runner.run(load_stmt, rows=batch).consume()
             for stmt in post_stmts:
+                stmt_params: dict[str, Any] = {}
                 if "$min_support" in stmt:
-                    runner.run(stmt, min_support=self._config.min_copurchase_support).consume()
-                else:
-                    runner.run(stmt).consume()
+                    stmt_params["min_support"] = self._config.min_copurchase_support
+                if "$run_token" in stmt:
+                    stmt_params["run_token"] = run_token
+                runner.run(stmt, **stmt_params).consume()
 
         with self._driver.session(database=self._config.neo4j_database) as session:
             if hasattr(session, "execute_write"):
@@ -141,7 +146,7 @@ class Neo4jGraphAdapter:
             if not any(tok in err_l for tok in ("gds.", "procedure", "co_purchased")):
                 raise
             logger.warning("Neo4j GDS no aplicable (%s); ejecutando fallback Cypher puro para similitud Jaccard.", exc)
-            cleanup_sim = "MATCH ()-[old_sim:SIMILAR_TO]->() DELETE old_sim"
+            run_token = str(uuid.uuid4())
             fallback_jaccard = """
             MATCH (c1:Customer)-[:PLACED]->(:Order)-[:CONTAINS]->(p:Product)<-[:CONTAINS]-(:Order)<-[:PLACED]-(c2:Customer)
             WHERE c1.customer_id < c2.customer_id
@@ -152,12 +157,28 @@ class Neo4jGraphAdapter:
             WITH c1, c2, inter, deg1, count(DISTINCT p2) AS deg2
             WITH c1, c2, toFloat(inter) / (deg1 + deg2 - inter) AS jacc
             WHERE jacc >= $min_similarity
-            MERGE (c1)-[r:SIMILAR_TO]->(c2) SET r.jaccard_score = round(jacc, 6)
-            MERGE (c2)-[r2:SIMILAR_TO]->(c1) SET r2.jaccard_score = round(jacc, 6)
+            MERGE (c1)-[r:SIMILAR_TO]->(c2) SET r.jaccard_score = round(jacc, 6), r.run_token = $run_token
+            MERGE (c2)-[r2:SIMILAR_TO]->(c1) SET r2.jaccard_score = round(jacc, 6), r2.run_token = $run_token
             """
+            prune_stale_sim = """
+            MATCH (:Customer)-[old_sim:SIMILAR_TO]->(:Customer)
+            WHERE old_sim.run_token IS NULL OR old_sim.run_token <> $run_token
+            DELETE old_sim
+            """
+
+            def _exec_fallback(runner: Any) -> None:
+                runner.run(
+                    fallback_jaccard,
+                    min_similarity=self._config.min_jaccard_similarity,
+                    run_token=run_token,
+                ).consume()
+                runner.run(prune_stale_sim, run_token=run_token).consume()
+
             with self._driver.session(database=self._config.neo4j_database) as session:
-                session.run(cleanup_sim).consume()
-                session.run(fallback_jaccard, min_similarity=self._config.min_jaccard_similarity).consume()
+                if hasattr(session, "execute_write"):
+                    session.execute_write(_exec_fallback)
+                else:
+                    _exec_fallback(session)
             return {"engine": "neo4j_cypher_fallback", "community_count": 0, "modularity": 0.0}
 
     @staticmethod

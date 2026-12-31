@@ -1,3 +1,8 @@
+# Dependencias core Graph Analytics local (Jaccard + Louvain + PageRank) y tests
 python-dotenv>=1.0.1,<2.0.0
 PyYAML>=6.0.1,<7.0.0
 pytest>=8.3.0,<10.0.0
+
+# Extras opcionales Neo4j 5 Driver y aceleración Rust JSON
+# neo4j>=5.20.0,<6.0.0            # pip install -e ".[neo4j]"
+# orjson>=3.10.0,<4.0.0           # pip install -e ".[rust]"

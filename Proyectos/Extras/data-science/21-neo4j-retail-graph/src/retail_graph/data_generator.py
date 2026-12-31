@@ -68,8 +68,17 @@ def generate_retail_order_lines(
     invalid_rate: float = 0.02,
 ) -> tuple[list[dict[str, Any]], DatasetStats]:
     """Genera líneas de orden sintéticas con afinidades realistas, duplicados y filas inválidas para cuarentena."""
-    if not (20 <= total_orders <= 250_000):
-        raise ValueError(f"total_orders fuera de rango [20, 250000]: {total_orders}")
+    if isinstance(total_orders, bool) or not isinstance(total_orders, int) or not (20 <= total_orders <= 250_000):
+        raise ValueError(f"total_orders fuera de rango [20, 250000]: {total_orders!r}")
+    if isinstance(num_customers, bool) or not isinstance(num_customers, int) or num_customers < 1:
+        raise ValueError(
+            f"num_customers debe ser un entero >= 1 para generar órdenes (recibido: {num_customers!r})"
+        )
+    total_products = sum(len(items) for items in CATALOG_CLUSTERS.values())
+    if total_orders > 0 and total_products < 1:
+        raise ValueError(
+            f"num_products en el catálogo debe ser >= 1 cuando total_orders > 0 (recibido: {total_products})"
+        )
 
     rng = random.Random(seed)
     cluster_names = tuple(CATALOG_CLUSTERS.keys())
