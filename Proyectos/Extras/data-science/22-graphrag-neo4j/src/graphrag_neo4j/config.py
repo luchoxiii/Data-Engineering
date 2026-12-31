@@ -6,9 +6,10 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
 
 from dotenv import load_dotenv
+
+from .security import validate_https_llm_url
 
 def _detect_project_root() -> Path:
     pkg_root = Path(__file__).resolve().parents[2]
@@ -75,11 +76,7 @@ class GraphRAGConfig:
         if not (80 <= self.chunk_size_chars <= 4000):
             raise ValueError(f"CHUNK_SIZE_CHARS fuera de rango [80, 4000]: {self.chunk_size_chars}")
         if self.llm_endpoint_url:
-            parsed = urlparse(self.llm_endpoint_url)
-            if parsed.scheme != "https" or not parsed.hostname:
-                raise ValueError(
-                    f"LLM_ENDPOINT_URL debe usar HTTPS válido (OWASP A10 / CWE-918): '{self.llm_endpoint_url}'"
-                )
+            validate_https_llm_url(self.llm_endpoint_url, verify_dns=False)
 
 
 def _resolve(env_name: str, rel: str, root: Path) -> Path:

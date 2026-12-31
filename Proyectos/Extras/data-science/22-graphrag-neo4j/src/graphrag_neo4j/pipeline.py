@@ -129,7 +129,7 @@ def run_graphrag_pipeline(
     top_k: int | None = None,
     max_hops: int | None = None,
     run_evaluation: bool = True,
-    role: str = "admin",
+    role: str = "analyst",
 ) -> tuple[GraphRAGPipelineReport, InMemoryGraphRAGStore, GroundedAnswer, BenchmarkSummary | None]:
     """Ejecuta el pipeline completo: Guardas OWASP/PII -> Extracción KG -> Vector+KG -> Q&A con citas -> Evaluación."""
     t0 = time.perf_counter()
@@ -204,6 +204,10 @@ def run_graphrag_pipeline(
                 "query_type",
                 "vector_only_hit",
                 "hybrid_graphrag_hit",
+                "vector_only_chunk_hit",
+                "vector_only_entity_hit",
+                "hybrid_graphrag_chunk_hit",
+                "hybrid_graphrag_entity_hit",
                 "vector_only_rr",
                 "hybrid_graphrag_rr",
                 "hybrid_faithfulness_pct",
@@ -295,7 +299,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mode", choices=("memory", "neo4j"), default=None)
     parser.add_argument("--top-k", type=int, default=None)
     parser.add_argument("--max-hops", type=int, default=None)
-    parser.add_argument("--role", choices=("analyst", "sre", "dpo", "admin"), default="admin", help="Rol RBAC para control de acceso por clasificación.")
+    parser.add_argument("--role", choices=("analyst", "sre", "dpo", "admin"), default="analyst", help="Rol RBAC para control de acceso por clasificación (mínimo privilegio por defecto: analyst).")
     parser.add_argument("--json-summary", action="store_true", help="Imprime salida completa en JSON.")
     return parser.parse_args(argv)
 

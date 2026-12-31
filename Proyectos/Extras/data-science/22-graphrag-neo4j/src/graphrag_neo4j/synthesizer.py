@@ -7,12 +7,34 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from typing import Any
 
 from .config import GraphRAGConfig
 from .graphrag_engine import RetrievalResult
 from .security import redact_pii_text, validate_https_llm_url
 
 CITATION_RE = re.compile(r"\[(DOC-[0-9]{3,6}#C[0-9]{2,4})\]")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Bloquea redirecciones HTTP 3xx para evitar bypass SSRF (OWASP A10 / CWE-918)."""
+
+    def redirect_request(  # type: ignore[override]
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Any:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"Redirección HTTP {code} bloqueada por política anti-SSRF (CWE-918)",
+            headers,
+            fp,
+        )
 
 
 @dataclass(frozen=True)
@@ -65,7 +87,7 @@ def synthesize_grounded_answer(
             raise RuntimeError(
                 "LLM_MODE='openai_compatible' requiere LLM_ENDPOINT_URL (HTTPS) y LLM_API_KEY en entorno."
             )
-        safe_url = validate_https_llm_url(config.llm_endpoint_url)
+        safe_url = validate_https_llm_url(config.llm_endpoint_url, verify_dns=True)
         context_lines = [f"[{c.chunk_id}] {c.text}" for c in retrieval.chunks[:6]]
         if graph_paths:
             context_lines.append("Rutas del grafo de conocimiento:\n- " + "\n- ".join(graph_paths))
@@ -89,23 +111,32 @@ def synthesize_grounded_answer(
                 ],
             }
         ).encode("utf-8")
+        from urllib.parse import urlparse
+
+        llm_host = (urlparse(safe_url).hostname or "").lower()
+        req_headers = {"Content-Type": "application/json"}
+        if llm_host.endswith((".openai.azure.com", ".cognitiveservices.azure.com")):
+            # Azure OpenAI exige el encabezado `api-key` para autenticación con clave API
+            req_headers["api-key"] = config.llm_api_key
+        else:
+            # OpenAI, GCP Vertex AI OpenAI-compatible, AWS Bedrock Gateway y vLLM usan Bearer
+            req_headers["Authorization"] = f"Bearer {config.llm_api_key}"
+
         req = urllib.request.Request(
             safe_url,
             data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {config.llm_api_key}",
-            },
+            headers=req_headers,
             method="POST",
         )
+        opener = urllib.request.build_opener(_NoRedirectHandler())
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310 - URL validada HTTPS anti-SSRF
+            with opener.open(req, timeout=20) as resp:  # noqa: S310 - URL validada HTTPS+DNS sin redirects (A10)
                 data = json.loads(resp.read().decode("utf-8"))
             choices = data.get("choices")
             if not isinstance(choices, list) or not choices:
                 raise RuntimeError("Respuesta LLM sin campo 'choices' válido.")
             raw_answer = redact_pii_text(str(choices[0]["message"]["content"]).strip())
-        except (urllib.error.URLError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
             # Nunca exponer llm_api_key ni secretos en mensajes de error
             safe_err = redact_pii_text(str(exc)).replace(config.llm_api_key, "[REDACTED_KEY]") if config.llm_api_key else redact_pii_text(str(exc))
             raise RuntimeError(f"Error invocando LLM HTTPS ({safe_url}): {type(exc).__name__}: {safe_err}") from exc
@@ -119,6 +150,19 @@ def synthesize_grounded_answer(
                 faithfulness_pct=100.0,
             )
         citations, faith = compute_citation_faithfulness(raw_answer, valid_cids)
+        # Compuerta estricta anti-alucinación: nunca emitir ANSWERED sin citas 100% verificadas en evidencia recuperada
+        if not citations or faith < 100.0:
+            return GroundedAnswer(
+                query=retrieval.query,
+                status="INSUFFICIENT_EVIDENCE",
+                answer=(
+                    "Respuesta bloqueada por falta de citas verificables en la evidencia recuperada "
+                    "(abstención segura anti-alucinación activada)."
+                ),
+                citations=[],
+                graph_paths_used=graph_paths,
+                faithfulness_pct=0.0,
+            )
         return GroundedAnswer(
             query=retrieval.query,
             status="ANSWERED",
@@ -137,6 +181,18 @@ def synthesize_grounded_answer(
 
     answer_text = " ".join(parts)
     citations, faith = compute_citation_faithfulness(answer_text, valid_cids)
+    if not citations or faith < 100.0:
+        return GroundedAnswer(
+            query=retrieval.query,
+            status="INSUFFICIENT_EVIDENCE",
+            answer=(
+                "Evidencia insuficiente con citas verificables en el grafo de conocimiento "
+                "(abstención segura activada)."
+            ),
+            citations=[],
+            graph_paths_used=graph_paths,
+            faithfulness_pct=0.0,
+        )
     return GroundedAnswer(
         query=retrieval.query,
         status="ANSWERED",

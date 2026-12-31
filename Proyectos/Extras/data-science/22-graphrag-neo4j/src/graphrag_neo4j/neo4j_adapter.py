@@ -210,7 +210,7 @@ class Neo4jGraphRAGAdapter:
         top_k: int = 4,
         max_hops: int = 3,
         min_similarity: float = 0.18,
-        role: str = "admin",
+        role: str = "analyst",
     ) -> RetrievalResult:
         """Ejecuta Vector Index Search (con guarda anti-vector-nulo) + Expansión Cypher Multi-Salto con RBAC en Neo4j 5.26."""
         inj = detect_prompt_or_cypher_injection(query)
@@ -313,7 +313,7 @@ class Neo4jGraphRAGAdapter:
         return RetrievalResult(
             query=query,
             strategy="neo4j_hybrid_graphrag",
-            chunks=chunks,
+            chunks=chunks[: max(0, int(top_k))],
             triples=ordered_triples,
             seed_entities=seed_ids,
         )

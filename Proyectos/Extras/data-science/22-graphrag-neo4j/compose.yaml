@@ -1,15 +1,19 @@
 # Stack local endurecido (OWASP A05): Neo4j 5.26 Community con soporte nativo Vector Index (sin plugins externos).
-# Compatible con Docker y Podman (imagen FQDN, user no-root 7474:7474, puertos en 127.0.0.1).
+# Compatible con Docker y Podman (imagen FQDN, entrypoint hace drop a UID 7474 neo4j, puertos en 127.0.0.1).
 
 services:
   neo4j:
     image: docker.io/library/neo4j:5.26.0-community
     restart: unless-stopped
-    user: "7474:7474"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
     ports:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"

@@ -11,7 +11,7 @@ from typing import Protocol
 TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
 STOPWORDS = frozenset(
     {
-        "el", "la", "los", "las", "de", "del", "en", "con", "por", "para", "que", "como", "que", "cual",
+        "el", "la", "los", "las", "de", "del", "en", "con", "por", "para", "que", "como", "cual",
         "una", "uno", "unos", "sobre", "desde", "hacia", "the", "and", "for", "with", "from", "that",
         "this", "what", "which", "who", "are", "was", "were", "into", "their", "our",
     }
@@ -35,7 +35,11 @@ def cosine_similarity(v1: list[float], v2: list[float]) -> float:
     if not v1 or len(v1) != len(v2):
         return 0.0
     dot = sum(a * b for a, b in zip(v1, v2))
-    return max(-1.0, min(1.0, dot))
+    n1 = math.sqrt(sum(a * a for a in v1))
+    n2 = math.sqrt(sum(b * b for b in v2))
+    if n1 <= 1e-12 or n2 <= 1e-12:
+        return 0.0
+    return max(-1.0, min(1.0, dot / (n1 * n2)))
 
 
 class EmbeddingProvider(Protocol):

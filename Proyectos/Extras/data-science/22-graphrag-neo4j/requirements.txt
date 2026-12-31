@@ -1,3 +1,9 @@
+# Dependencias core Hybrid GraphRAG local (LocalHashEmbedder + KG + RRF) y tests
 python-dotenv>=1.0.1,<2.0.0
 PyYAML>=6.0.1,<7.0.0
 pytest>=8.3.0,<10.0.0
+
+# Extras opcionales Neo4j 5, modelo de embeddings densos (all-MiniLM-L6-v2) y Rust JSON
+# neo4j>=5.20.0,<6.0.0                  # pip install -e ".[neo4j]"
+# sentence-transformers>=3.0.0,<5.0.0   # pip install -e ".[embeddings]" (modelo: all-MiniLM-L6-v2)
+# orjson>=3.10.0,<4.0.0                 # pip install -e ".[rust]"

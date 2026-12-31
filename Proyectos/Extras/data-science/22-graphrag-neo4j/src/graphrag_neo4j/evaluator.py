@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .config import GraphRAGConfig
 from .embeddings import EmbeddingProvider
-from .graphrag_engine import InMemoryGraphRAGStore
+from .graphrag_engine import InMemoryGraphRAGStore, RetrievalResult
 from .synthesizer import synthesize_grounded_answer
 
 
@@ -30,6 +30,10 @@ class EvalCaseResult:
     hybrid_faithfulness_pct: float
     hybrid_citations_count: int
     hybrid_status: str
+    vector_only_chunk_hit: bool = False
+    vector_only_entity_hit: bool = False
+    hybrid_graphrag_chunk_hit: bool = False
+    hybrid_graphrag_entity_hit: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,13 @@ class BenchmarkSummary:
     avg_faithfulness_pct: float
     abstention_accuracy_pct: float
     case_results: list[EvalCaseResult]
+    retrieval_top_k: int = 0
+    vector_only_chunk_hit_rate: float = 0.0
+    vector_only_entity_hit_rate: float = 0.0
+    vector_only_multihop_coverage_rate: float = 0.0
+    hybrid_graphrag_chunk_hit_rate: float = 0.0
+    hybrid_graphrag_entity_hit_rate: float = 0.0
+    hybrid_graphrag_multihop_coverage_rate: float = 0.0
 
 
 DEFAULT_EVAL_BENCHMARK: tuple[EvalCase, ...] = (
@@ -101,14 +112,35 @@ def _reciprocal_rank(chunk_ids: list[str], expected_cid: str | None) -> float:
     return 0.0
 
 
+def _extract_evidence(res: RetrievalResult) -> tuple[list[str], set[str]]:
+    chunk_ids = [ch.chunk_id for ch in res.chunks]
+    entities = {e for ch in res.chunks for e in ch.mentioned_entities}
+    for t in res.triples:
+        entities.add(t.source_id)
+        entities.add(t.target_id)
+    return chunk_ids, entities
+
+
+def _score_answerable_case(
+    chunk_ids: list[str],
+    entities: set[str],
+    case: EvalCase,
+) -> tuple[bool, bool, bool]:
+    chunk_hit = True if case.expected_chunk_id is None else (case.expected_chunk_id in chunk_ids)
+    entity_hit = True if case.expected_entity_id is None else (case.expected_entity_id in entities)
+    combined_hit = chunk_hit and entity_hit
+    return chunk_hit, entity_hit, combined_hit
+
+
 def evaluate_vector_vs_hybrid(
     store: InMemoryGraphRAGStore,
     embedder: EmbeddingProvider,
     config: GraphRAGConfig,
     *,
     cases: tuple[EvalCase, ...] = DEFAULT_EVAL_BENCHMARK,
+    role: str = "admin",
 ) -> BenchmarkSummary:
-    """Compara Vector-Only RAG (top_k=2 estricto) contra Hybrid GraphRAG Multi-Salto en el benchmark."""
+    """Compara Vector-Only RAG contra Hybrid GraphRAG con presupuesto top_k y criterios de evaluación simétricos."""
     results: list[EvalCaseResult] = []
     answerable_cnt = 0
     multihop_cnt = 0
@@ -116,6 +148,10 @@ def evaluate_vector_vs_hybrid(
 
     vec_hits = 0
     hyb_hits = 0
+    vec_chunk_hits = 0
+    hyb_chunk_hits = 0
+    vec_entity_hits = 0
+    hyb_entity_hits = 0
     vec_mh_hits = 0
     hyb_mh_hits = 0
     vec_rr_sum = 0.0
@@ -123,32 +159,35 @@ def evaluate_vector_vs_hybrid(
     faith_sum = 0.0
     abstention_ok = 0
 
+    eval_top_k = config.top_k_chunks
+
     for c in cases:
         vec_res = store.vector_only_retrieve(
             c.query,
             embedder,
-            top_k=min(2, config.top_k_chunks),
+            top_k=eval_top_k,
             min_similarity=config.min_similarity_threshold,
+            role=role,
         )
         hyb_res = store.hybrid_retrieve(
             c.query,
             embedder,
-            top_k=config.top_k_chunks,
+            top_k=eval_top_k,
             max_hops=max(config.max_graph_hops, 3),
             min_similarity=config.min_similarity_threshold,
+            role=role,
         )
         ans = synthesize_grounded_answer(hyb_res, config)
 
-        vec_cids = [ch.chunk_id for ch in vec_res.chunks]
-        hyb_cids = [ch.chunk_id for ch in hyb_res.chunks]
-        hyb_ents = {e for ch in hyb_res.chunks for e in ch.mentioned_entities}
-        for t in hyb_res.triples:
-            hyb_ents.add(t.source_id)
-            hyb_ents.add(t.target_id)
-        vec_ents = {e for ch in vec_res.chunks for e in ch.mentioned_entities}
+        vec_cids, vec_ents = _extract_evidence(vec_res)
+        hyb_cids, hyb_ents = _extract_evidence(hyb_res)
 
         if c.query_type == "unanswerable":
             unanswerable_cnt += 1
+            vec_chunk_hit = False
+            vec_entity_hit = False
+            hyb_chunk_hit = False
+            hyb_entity_hit = False
             vec_hit = len(vec_res.chunks) == 0
             hyb_hit = ans.status == "INSUFFICIENT_EVIDENCE"
             if hyb_hit:
@@ -157,12 +196,20 @@ def evaluate_vector_vs_hybrid(
             h_rr = 1.0 if hyb_hit else 0.0
         else:
             answerable_cnt += 1
-            vec_hit = (c.expected_chunk_id in vec_cids) or (c.expected_entity_id in vec_ents)
-            hyb_hit = (c.expected_chunk_id in hyb_cids) and (c.expected_entity_id in hyb_ents)
+            vec_chunk_hit, vec_entity_hit, vec_hit = _score_answerable_case(vec_cids, vec_ents, c)
+            hyb_chunk_hit, hyb_entity_hit, hyb_hit = _score_answerable_case(hyb_cids, hyb_ents, c)
             v_rr = _reciprocal_rank(vec_cids, c.expected_chunk_id)
             h_rr = _reciprocal_rank(hyb_cids, c.expected_chunk_id)
             vec_rr_sum += v_rr
             hyb_rr_sum += h_rr
+            if vec_chunk_hit:
+                vec_chunk_hits += 1
+            if vec_entity_hit:
+                vec_entity_hits += 1
+            if hyb_chunk_hit:
+                hyb_chunk_hits += 1
+            if hyb_entity_hit:
+                hyb_entity_hits += 1
             if vec_hit:
                 vec_hits += 1
             if hyb_hit:
@@ -186,12 +233,22 @@ def evaluate_vector_vs_hybrid(
                 hybrid_faithfulness_pct=ans.faithfulness_pct,
                 hybrid_citations_count=len(ans.citations),
                 hybrid_status=ans.status,
+                vector_only_chunk_hit=vec_chunk_hit,
+                vector_only_entity_hit=vec_entity_hit,
+                hybrid_graphrag_chunk_hit=hyb_chunk_hit,
+                hybrid_graphrag_entity_hit=hyb_entity_hit,
             )
         )
 
     ans_denom = max(answerable_cnt, 1)
     mh_denom = max(multihop_cnt, 1)
     unans_denom = max(unanswerable_cnt, 1)
+    vec_chunk_rate = round(vec_chunk_hits / ans_denom, 4)
+    vec_entity_rate = round(vec_entity_hits / ans_denom, 4)
+    vec_mh_rate = round(vec_mh_hits / mh_denom, 4)
+    hyb_chunk_rate = round(hyb_chunk_hits / ans_denom, 4)
+    hyb_entity_rate = round(hyb_entity_hits / ans_denom, 4)
+    hyb_mh_rate = round(hyb_mh_hits / mh_denom, 4)
     return BenchmarkSummary(
         total_cases=len(cases),
         vector_only_recall_pct=round((vec_hits / ans_denom) * 100.0, 2),
@@ -203,4 +260,11 @@ def evaluate_vector_vs_hybrid(
         avg_faithfulness_pct=round(faith_sum / max(len(cases), 1), 2),
         abstention_accuracy_pct=round((abstention_ok / unans_denom) * 100.0, 2),
         case_results=results,
+        retrieval_top_k=eval_top_k,
+        vector_only_chunk_hit_rate=vec_chunk_rate,
+        vector_only_entity_hit_rate=vec_entity_rate,
+        vector_only_multihop_coverage_rate=vec_mh_rate,
+        hybrid_graphrag_chunk_hit_rate=hyb_chunk_rate,
+        hybrid_graphrag_entity_hit_rate=hyb_entity_rate,
+        hybrid_graphrag_multihop_coverage_rate=hyb_mh_rate,
     )

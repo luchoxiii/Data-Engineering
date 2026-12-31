@@ -54,7 +54,7 @@ def _make_cfg(tmp_path: Path, **overrides: object) -> GraphRAGConfig:
 def test_e2e_multihop_graphrag_citations_and_eval_beats_vector_only(tmp_path: Path) -> None:
     cfg = _make_cfg(tmp_path)
     q = "¿Qué equipo es dueño de la política que gobierna el almacén donde escribe Payments Stream Service?"
-    report, store, answer, eval_summary = run_graphrag_pipeline(cfg, query=q)
+    report, store, answer, eval_summary = run_graphrag_pipeline(cfg, query=q, role="admin")
 
     # 10 documentos limpios ingeridos y 2 maliciosos/corruptos en cuarentena
     assert report.graph_counts["documents"] == 10
@@ -364,10 +364,17 @@ def test_max_hops_honored_multichunk_no_title_leak_and_llm_error_handling(
     assert "SVC_PAYMENTS" not in chunk2_eids
 
     # 3. LLM_MODE=openai_compatible convierte errores HTTP/red en RuntimeError limpio
-    def _boom(*_a, **_kw):
+    import socket
+
+    def _boom(self, *_a, **_kw):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _boom)
     cfg_llm = _make_cfg(
         tmp_path / "llm",
         llm_mode="openai_compatible",
@@ -480,3 +487,283 @@ def test_etl_dedup_title_pii_word_boundary_long_chunk_and_stale_reingest() -> No
     assert not any(r.target_id == "DS_DELTA_LEDGER" for r in store.relations.values())
     assert "DS_DELTA_LEDGER" not in store.entities
     assert any(r.target_id == "DS_SNOWFLAKE" for r in store.relations.values())
+
+
+def test_azure_openai_cloud_header_and_packaged_cypher_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import urllib.request
+    from importlib import resources as importlib_resources
+
+    # 1. Verificar paridad exacta de recursos Cypher empaquetados en wheel
+    for cypher_file in sorted((PROJECT_ROOT / "cypher").glob("*.cypher")):
+        pkg_text = importlib_resources.files("graphrag_neo4j.resources").joinpath(cypher_file.name).read_text(
+            encoding="utf-8"
+        )
+        assert cypher_file.read_text(encoding="utf-8") == pkg_text
+
+    # 2. Verificar que Azure OpenAI recibe encabezado `api-key` en lugar de solo Bearer
+    import socket
+
+    captured_headers: dict[str, str] = {}
+
+    class _FakeHttpResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {"choices": [{"message": {"content": "Respuesta anclada [DOC-001#C01]."}}]}
+            ).encode("utf-8")
+
+    def _fake_open(self, req, timeout=20):
+        captured_headers.update({k.lower(): v for k, v in req.header_items()})
+        return _FakeHttpResp()
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _fake_open)
+    cfg_az = _make_cfg(
+        tmp_path / "az",
+        llm_mode="openai_compatible",
+        llm_endpoint_url="https://demo-res.openai.azure.com/openai/deployments/gpt4o/chat/completions?api-version=2024-06-01",
+        llm_api_key="azure_test_key_placeholder_12345",
+    )
+    docs = build_enterprise_corpus(include_malicious_samples=False)[:2]
+    store = InMemoryGraphRAGStore()
+    emb = LocalHashEmbedder(128)
+    store.ingest(extract_validated_kg(docs), emb)
+    ret = store.hybrid_retrieve("Payments Stream Service", emb, max_hops=1, role="admin")
+    ans = synthesize_grounded_answer(ret, cfg_az)
+    assert ans.status == "ANSWERED"
+    assert captured_headers.get("api-key") == "azure_test_key_placeholder_12345"
+    assert "authorization" not in captured_headers
+
+    # 3. Respuesta LLM sin citas o con cita inventada [DOC-999#C01] debe ser bloqueada como INSUFFICIENT_EVIDENCE
+    class _FakeHallucinatedResp(_FakeHttpResp):
+        def read(self) -> bytes:
+            return json.dumps(
+                {"choices": [{"message": {"content": "Respuesta inventada sin soporte [DOC-999#C01]."}}]}
+            ).encode("utf-8")
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda self, req, timeout=20: _FakeHallucinatedResp())
+    ans_halluc = synthesize_grounded_answer(ret, cfg_az)
+    assert ans_halluc.status == "INSUFFICIENT_EVIDENCE"
+    assert ans_halluc.citations == []
+    assert ans_halluc.faithfulness_pct == 0.0
+
+
+def test_cosine_unnormalized_accent_dedup_and_multidoc_stress() -> None:
+    from graphrag_neo4j.corpus import SourceDocument
+    from graphrag_neo4j.embeddings import cosine_similarity
+
+    # Vectores no unitarios deben devolver similitud coseno exacta (no producto punto crudo)
+    assert abs(cosine_similarity([0.5, 0.0], [0.5, 0.0]) - 1.0) < 1e-9
+    assert abs(cosine_similarity([3.0, 0.0], [4.0, 0.0]) - 1.0) < 1e-9
+    assert cosine_similarity([0.0, 0.0], [1.0, 0.0]) == 0.0
+
+    # Duplicado con distinta tilde debe deduplicarse limpiamente
+    d1 = SourceDocument(
+        doc_id="DOC-701",
+        title="Política de retención",
+        domain="privacy",
+        author_email="dpo@enterprise-graphrag.example",
+        updated_utc="2026-03-01T00:00:00Z",
+        body="Snowflake Analytics Warehouse está gobernado por GDPR Retention Policy con auditoría trimestral.",
+    )
+    d2 = SourceDocument(
+        doc_id="DOC-702",
+        title="Politica de retencion",
+        domain="privacy",
+        author_email="dpo@enterprise-graphrag.example",
+        updated_utc="2026-03-02T00:00:00Z",
+        body="Snowflake Analytics Warehouse esta gobernado por GDPR Retention Policy con auditoria trimestral.",
+    )
+    batch = extract_validated_kg([d1, d2])
+    assert len(batch.chunks) == 1
+    assert batch.duplicates_skipped == 1
+
+    # Stress multi-documento con caché de embeddings de triples en rank_triples_for_query
+    base = build_enterprise_corpus(include_malicious_samples=False)
+    docs = [
+        SourceDocument(
+            doc_id=f"DOC-{rep * 100 + int(d.doc_id.split('-')[1]):04d}",
+            title=d.title,
+            domain=d.domain,
+            author_email=d.author_email,
+            updated_utc=d.updated_utc,
+            body=f"{d.body} Lote operacional {rep}.",
+            classification=d.classification,
+        )
+        for rep in range(10)
+        for d in base
+    ]
+    store = InMemoryGraphRAGStore()
+    emb = LocalHashEmbedder(128)
+    store.ingest(extract_validated_kg(docs), emb)
+    ret = store.hybrid_retrieve("¿Quién es dueño de la política que gobierna Delta Fraud Ledger?", emb, role="admin")
+    assert ret.chunks and ret.triples
+
+
+def test_evaluator_symmetric_budget_and_scoring_on_partial_evidence(tmp_path: Path) -> None:
+    from graphrag_neo4j.evaluator import EvalCase, evaluate_vector_vs_hybrid
+    from graphrag_neo4j.graphrag_engine import RetrievalResult, RetrievedChunk
+
+    cfg = _make_cfg(tmp_path, top_k_chunks=4)
+    embedder = LocalHashEmbedder(128)
+    recorded_top_k: dict[str, list[int]] = {"vector": [], "hybrid": []}
+
+    partial_cases = (
+        # Chunk matched, entity missing
+        EvalCase(
+            case_id="PARTIAL-CHUNK-ONLY",
+            query="q_chunk_only",
+            query_type="multi_hop",
+            expected_entity_id="ENT_TARGET_A",
+            expected_chunk_id="DOC-A#C01",
+        ),
+        # Entity matched, chunk missing
+        EvalCase(
+            case_id="PARTIAL-ENTITY-ONLY",
+            query="q_entity_only",
+            query_type="multi_hop",
+            expected_entity_id="ENT_TARGET_B",
+            expected_chunk_id="DOC-B#C01",
+        ),
+        # Both chunk and entity matched
+        EvalCase(
+            case_id="COMPLETE-BOTH",
+            query="q_both",
+            query_type="multi_hop",
+            expected_entity_id="ENT_TARGET_C",
+            expected_chunk_id="DOC-C#C01",
+        ),
+    )
+
+    def _build_identical_result(query: str, strategy: str) -> RetrievalResult:
+        if query == "q_chunk_only":
+            chunks = [
+                RetrievedChunk(
+                    chunk_id="DOC-A#C01",
+                    doc_id="DOC-A",
+                    doc_title="Doc A",
+                    text="Evidencia parcial solo chunk.",
+                    score=0.9,
+                    retrieval_source=strategy,
+                    mentioned_entities=["ENT_OTHER"],
+                )
+            ]
+        elif query == "q_entity_only":
+            chunks = [
+                RetrievedChunk(
+                    chunk_id="DOC-OTHER#C01",
+                    doc_id="DOC-OTHER",
+                    doc_title="Doc Other",
+                    text="Evidencia parcial solo entidad.",
+                    score=0.85,
+                    retrieval_source=strategy,
+                    mentioned_entities=["ENT_TARGET_B"],
+                )
+            ]
+        else:
+            chunks = [
+                RetrievedChunk(
+                    chunk_id="DOC-C#C01",
+                    doc_id="DOC-C",
+                    doc_title="Doc C",
+                    text="Evidencia completa chunk y entidad.",
+                    score=0.95,
+                    retrieval_source=strategy,
+                    mentioned_entities=["ENT_TARGET_C"],
+                )
+            ]
+        return RetrievalResult(query=query, strategy=strategy, chunks=chunks, triples=[], seed_entities=[])
+
+    class _SymmetricPartialStore(InMemoryGraphRAGStore):
+        def vector_only_retrieve(
+            self,
+            query: str,
+            embedder_arg,
+            *,
+            top_k: int = 3,
+            min_similarity: float = 0.18,
+            role: str = "analyst",
+        ) -> RetrievalResult:
+            recorded_top_k["vector"].append(top_k)
+            return _build_identical_result(query, "vector_only")
+
+        def hybrid_retrieve(
+            self,
+            query: str,
+            embedder_arg,
+            *,
+            top_k: int = 4,
+            max_hops: int = 3,
+            min_similarity: float = 0.18,
+            role: str = "analyst",
+        ) -> RetrievalResult:
+            recorded_top_k["hybrid"].append(top_k)
+            return _build_identical_result(query, "hybrid_graphrag")
+
+    summary = evaluate_vector_vs_hybrid(_SymmetricPartialStore(), embedder, cfg, cases=partial_cases)
+
+    # (a) Identical top_k budget passed to both vector and hybrid retrieval
+    assert summary.retrieval_top_k == 4
+    assert recorded_top_k["vector"] == [4, 4, 4]
+    assert recorded_top_k["hybrid"] == [4, 4, 4]
+
+    # (b) Identical partial evidence yields identical scores across both methods (zero measurement bias)
+    assert summary.vector_only_recall_pct == summary.hybrid_graphrag_recall_pct
+    assert summary.vector_only_multihop_pct == summary.hybrid_graphrag_multihop_pct
+    assert summary.vector_only_chunk_hit_rate == summary.hybrid_graphrag_chunk_hit_rate
+    assert summary.vector_only_entity_hit_rate == summary.hybrid_graphrag_entity_hit_rate
+    assert summary.vector_only_multihop_coverage_rate == summary.hybrid_graphrag_multihop_coverage_rate
+
+    # (c) Separate chunk_hit_rate, entity_hit_rate, and multihop_coverage_rate are accurate
+    assert summary.vector_only_chunk_hit_rate == round(2 / 3, 4)
+    assert summary.vector_only_entity_hit_rate == round(2 / 3, 4)
+    assert summary.vector_only_multihop_coverage_rate == round(1 / 3, 4)
+    assert summary.hybrid_graphrag_chunk_hit_rate == round(2 / 3, 4)
+    assert summary.hybrid_graphrag_entity_hit_rate == round(2 / 3, 4)
+    assert summary.hybrid_graphrag_multihop_coverage_rate == round(1 / 3, 4)
+    assert summary.vector_only_multihop_pct == 33.33
+    assert summary.hybrid_graphrag_multihop_pct == 33.33
+
+    # Verify per-case partial hits are scored identically for vector and hybrid
+    by_case = {r.case_id: r for r in summary.case_results}
+    assert by_case["PARTIAL-CHUNK-ONLY"].vector_only_chunk_hit is True
+    assert by_case["PARTIAL-CHUNK-ONLY"].vector_only_entity_hit is False
+    assert by_case["PARTIAL-CHUNK-ONLY"].vector_only_hit is False
+    assert by_case["PARTIAL-CHUNK-ONLY"].hybrid_graphrag_hit is False
+
+    assert by_case["PARTIAL-ENTITY-ONLY"].vector_only_chunk_hit is False
+    assert by_case["PARTIAL-ENTITY-ONLY"].vector_only_entity_hit is True
+    assert by_case["PARTIAL-ENTITY-ONLY"].vector_only_hit is False
+    assert by_case["PARTIAL-ENTITY-ONLY"].hybrid_graphrag_hit is False
+
+    assert by_case["COMPLETE-BOTH"].vector_only_chunk_hit is True
+    assert by_case["COMPLETE-BOTH"].vector_only_entity_hit is True
+    assert by_case["COMPLETE-BOTH"].vector_only_hit is True
+    assert by_case["COMPLETE-BOTH"].hybrid_graphrag_hit is True
+
+
+def test_hybrid_retrieve_strictly_enforces_top_k_chunk_budget() -> None:
+    docs = build_enterprise_corpus(include_malicious_samples=False)
+    batch = extract_validated_kg(docs)
+    embedder = LocalHashEmbedder(dim=128)
+    store = InMemoryGraphRAGStore()
+    store.ingest(batch, embedder)
+
+    query = "¿Qué equipo es dueño de la política que gobierna el almacén donde escribe Payments Stream Service?"
+    res_k2 = store.hybrid_retrieve(query, embedder, top_k=2, max_hops=3, role="admin")
+    assert len(res_k2.chunks) <= 2
+    assert len(res_k2.chunks) == 2
+
+    res_k1 = store.hybrid_retrieve(query, embedder, top_k=1, max_hops=3, role="admin")
+    assert len(res_k1.chunks) <= 1

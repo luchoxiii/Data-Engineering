@@ -264,8 +264,8 @@ def extract_validated_kg(
             quarantine.append(QuarantineItem(doc.doc_id, "documento vacío o demasiado corto", redacted_body[:240]))
             continue
 
-        # Deduplicación por hash de contenido normalizado (bloquea copias re-subidas con distinto doc_id)
-        content_sha = hashlib.sha256(" ".join(redacted_body.lower().split()).encode("utf-8")).hexdigest()
+        # Deduplicación por hash de contenido normalizado sin tildes (bloquea copias re-subidas con distinto doc_id)
+        content_sha = hashlib.sha256(" ".join(normalize_text(redacted_body).split()).encode("utf-8")).hexdigest()
         if content_sha in seen_content_hashes:
             duplicates_skipped += 1
             continue

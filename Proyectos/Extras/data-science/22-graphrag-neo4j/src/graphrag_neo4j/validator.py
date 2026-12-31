@@ -118,7 +118,7 @@ def validate_graphrag_artifacts(project_root: Path) -> GraphRAGValidationReport:
     else:
         errors.append("cypher/03 o 04 incompletos (queryNodes / RELATED_TO*1..2 / auditoría).")
 
-    # 5. Compose Neo4j 5.26 endurecido OWASP A05 (user 7474:7474 + cap_drop ALL + 127.0.0.1)
+    # 5. Compose Neo4j 5.26 endurecido OWASP A05 (cap_drop ALL + mínimas caps de init para drop a UID 7474)
     compose = root / "compose.yaml"
     if compose.exists():
         craw = compose.read_text(encoding="utf-8")
@@ -129,11 +129,13 @@ def validate_graphrag_artifacts(project_root: Path) -> GraphRAGValidationReport:
                 m in craw
                 for m in (
                     "docker.io/library/neo4j:5.",
-                    'user: "7474:7474"',
                     "127.0.0.1:7474:7474",
                     "127.0.0.1:7687:7687",
                     "no-new-privileges:true",
                     "cap_drop",
+                    "cap_add",
+                    "CHOWN",
+                    "SETUID",
                     "${NEO4J_AUTH:?",
                     "NEO4J_server_bolt_listen__address",
                     "NEO4J_server_http_listen__address",
@@ -144,7 +146,7 @@ def validate_graphrag_artifacts(project_root: Path) -> GraphRAGValidationReport:
         ):
             checks.append("compose_neo4j5_vector_hardened_owasp_a05")
         else:
-            errors.append("compose.yaml sin endurecimiento OWASP A05 o user 7474:7474.")
+            errors.append("compose.yaml sin endurecimiento OWASP A05 (cap_drop/cap_add).")
     else:
         errors.append("Falta compose.yaml")
 

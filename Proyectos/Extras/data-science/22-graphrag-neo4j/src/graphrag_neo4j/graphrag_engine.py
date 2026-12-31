@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+import re
+import unicodedata
 
 from .embeddings import EmbeddingProvider, cosine_similarity
 from .extractor import DocumentChunk, ExtractedEntity, ExtractedRelation, ExtractionBatch, match_entities_in_text
@@ -71,6 +73,12 @@ RELATION_SEMANTIC_HINTS: dict[str, str] = {
 }
 
 
+def _normalized_tokens(text: str) -> set[str]:
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    ascii_text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return set(re.findall(r"[a-z0-9_]+", ascii_text))
+
+
 def rank_triples_for_query(
     triples: list[RetrievedTriple],
     query: str,
@@ -80,11 +88,16 @@ def rank_triples_for_query(
     """Ordena triples recuperados combinando relevancia semántica bilingüe y distancia en saltos."""
     q_vec = embedder.embed(query)
     emb_map = chunk_embeddings or {}
+    triple_sim_cache: dict[tuple[str, str, str], float] = {}
 
     def _key(t: RetrievedTriple) -> tuple[float, int, str]:
-        sem_hint = RELATION_SEMANTIC_HINTS.get(t.relation_type, "")
-        triple_vec = embedder.embed(f"{t.source_name} {t.relation_type} {t.target_name} {sem_hint}")
-        t_sim = max(0.0, cosine_similarity(q_vec, triple_vec))
+        sig = (t.source_id, t.relation_type, t.target_id)
+        t_sim = triple_sim_cache.get(sig)
+        if t_sim is None:
+            sem_hint = RELATION_SEMANTIC_HINTS.get(t.relation_type, "")
+            triple_vec = embedder.embed(f"{t.source_name} {t.relation_type} {t.target_name} {sem_hint}")
+            t_sim = max(0.0, cosine_similarity(q_vec, triple_vec))
+            triple_sim_cache[sig] = t_sim
         c_sim = max(0.0, cosine_similarity(q_vec, emb_map.get(t.source_chunk_id, [])))
         relevance = (t_sim * 2.0 + c_sim) + (0.12 / float(max(t.hop_distance, 1)))
         return (-round(relevance, 5), t.hop_distance, t.source_chunk_id)
@@ -182,7 +195,7 @@ class InMemoryGraphRAGStore:
         *,
         top_k: int = 3,
         min_similarity: float = 0.18,
-        role: str = "admin",
+        role: str = "analyst",
     ) -> RetrievalResult:
         """Baseline Vector-Only RAG con filtrado RBAC por clasificación (OWASP LLM06)."""
         inj = detect_prompt_or_cypher_injection(query)
@@ -228,7 +241,7 @@ class InMemoryGraphRAGStore:
         top_k: int = 4,
         max_hops: int = 3,
         min_similarity: float = 0.18,
-        role: str = "admin",
+        role: str = "analyst",
     ) -> RetrievalResult:
         """Hybrid GraphRAG: Vector Search + Seed Entities + BFS Multi-Salto filtrado por RBAC + RRF."""
         allowed = allowed_classifications_for_role(role)
@@ -240,19 +253,21 @@ class InMemoryGraphRAGStore:
             role=role,
         )
 
-        # Semillas: entidades mencionadas explícitamente en la consulta (solo si existen en chunks permitidos) + Top-2 vectorial
+        # Semillas: entidades mencionadas explícitamente en la consulta (o Top-2 vectorial si la consulta no nombra entidades)
         allowed_chunk_ids = {cid for cid, ch in self.chunks.items() if ch.classification in allowed}
         q_vec = embedder.embed(query)
+        query_tokens = _normalized_tokens(query)
         query_entities = [
             e.entity_id
             for e in match_entities_in_text(query)
             if e.entity_id in self.entities and (self.entity_to_chunks.get(e.entity_id, set()) & allowed_chunk_ids)
         ]
         seed_set: list[str] = list(dict.fromkeys(query_entities))
-        for ch in vec_res.chunks[:2]:
-            for eid in ch.mentioned_entities:
-                if eid not in seed_set:
-                    seed_set.append(eid)
+        if not seed_set:
+            for ch in vec_res.chunks[:2]:
+                for eid in ch.mentioned_entities:
+                    if eid not in seed_set:
+                        seed_set.append(eid)
 
         # Si ni la búsqueda vectorial ni las entidades semilla encuentran evidencia autorizada -> abstención segura
         if not vec_res.chunks and not seed_set:
@@ -260,14 +275,19 @@ class InMemoryGraphRAGStore:
 
         # Expansión BFS acotada de 1..max_hops respetando RBAC en cada arista (previene fuga multi-salto OWASP LLM06)
         visited_depth: dict[str, int] = {eid: 0 for eid in seed_set}
+        node_path_score: dict[str, float] = {eid: 1.0 for eid in seed_set}
         queue: deque[tuple[str, int]] = deque((eid, 0) for eid in seed_set)
         collected_triples: dict[tuple[str, str, str, str], RetrievedTriple] = {}
         graph_chunk_boost: dict[str, float] = defaultdict(float)
+        rel_hint_tokens: dict[str, set[str]] = {
+            rtype: _normalized_tokens(hint) for rtype, hint in RELATION_SEMANTIC_HINTS.items()
+        }
 
         while queue:
             cur_id, depth = queue.popleft()
             if depth >= max_hops:
                 continue
+            cur_path = node_path_score.get(cur_id, 0.25)
             for rel in self.adj.get(cur_id, []):
                 if rel.source_chunk_id not in allowed_chunk_ids:
                     continue
@@ -289,9 +309,17 @@ class InMemoryGraphRAGStore:
                         source_chunk_id=rel.source_chunk_id,
                         hop_distance=hop_dist,
                     )
-                # Ponderación semántica guiada por similitud con la consulta + cercanía en saltos
+                # Ponderación path-aware guiada por relevancia semántica de las aristas recorridas + similitud del chunk
+                hint_overlap = len(query_tokens & rel_hint_tokens.get(rel.relation_type, set()))
+                edge_relevance = 0.20 + (1.5 * float(hint_overlap))
+                step_score = cur_path * edge_relevance * rel.confidence
                 chunk_sim = max(0.0, cosine_similarity(q_vec, self.embeddings.get(rel.source_chunk_id, [])))
-                graph_chunk_boost[rel.source_chunk_id] += (0.25 + chunk_sim * 2.5) * (rel.confidence / float(hop_dist))
+                chunk_boost = step_score * (0.35 + chunk_sim) / float(hop_dist)
+                if chunk_boost > graph_chunk_boost[rel.source_chunk_id]:
+                    graph_chunk_boost[rel.source_chunk_id] = chunk_boost
+                propagated = min(step_score, 8.0)
+                if propagated > node_path_score.get(other_id, 0.0):
+                    node_path_score[other_id] = propagated
                 if other_id not in visited_depth:
                     visited_depth[other_id] = hop_dist
                     queue.append((other_id, hop_dist))
@@ -309,8 +337,8 @@ class InMemoryGraphRAGStore:
                 rrf_scores[cid] += 1.0 / (60.0 + rank)
                 sources[cid].add("graph")
 
-        # Retornar chunks fusionados (top_k + chunks fuente de los saltos del grafo)
-        max_fused = max(top_k + 2, len(vec_res.chunks) + 4)
+        # Retornar chunks fusionados respetando estrictamente el presupuesto top_k
+        max_fused = max(0, int(top_k))
         fused_ids = sorted(rrf_scores.keys(), key=lambda cid: (-rrf_scores[cid], cid))[:max_fused]
         fused_chunks: list[RetrievedChunk] = []
         for cid in fused_ids:

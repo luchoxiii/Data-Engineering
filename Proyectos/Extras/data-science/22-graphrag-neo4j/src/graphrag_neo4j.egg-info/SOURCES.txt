@@ -19,5 +19,11 @@ src/graphrag_neo4j.egg-info/dependency_links.txt
 src/graphrag_neo4j.egg-info/entry_points.txt
 src/graphrag_neo4j.egg-info/requires.txt
 src/graphrag_neo4j.egg-info/top_level.txt
+src/graphrag_neo4j/resources/01_constraints_and_vector_index.cypher
+src/graphrag_neo4j/resources/02_ingest_chunks_and_kg.cypher
+src/graphrag_neo4j/resources/03_hybrid_vector_graph_retrieval.cypher
+src/graphrag_neo4j/resources/04_kg_audit_and_analytics.cypher
+src/graphrag_neo4j/resources/__init__.py
+src/graphrag_neo4j/resources/kg_extraction_v1.schema.json
 tests/test_graphrag.py
 tests/test_security.py

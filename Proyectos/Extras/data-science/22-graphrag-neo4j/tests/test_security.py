@@ -99,6 +99,7 @@ def test_cwe918_ssrf_cwe943_cypher_and_cwe22_guards(tmp_path: Path) -> None:
         "https://127.0.0.1/v1/chat",
         "https://localhost/v1/chat",
         "https://169.254.169.254/latest/meta-data",
+        "https://metadata.google.internal/computeMetadata/v1/",
         "https://10.0.0.5/internal",
     ):
         with pytest.raises(ValueError, match="CWE-918"):
@@ -244,3 +245,74 @@ def test_governance_rbac_confidential_leak_prevention_secrets_dedup_and_immutabl
             conn.execute("DELETE FROM graphrag_runs")
         with pytest.raises(sqlite3.IntegrityError, match="inmutable"):
             conn.execute("UPDATE graphrag_runs SET quarantined_docs = 0")
+
+
+def test_default_role_is_least_privilege_analyst_and_ssrf_redirects_and_dns_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+    import urllib.error
+    import urllib.request
+    from graphrag_neo4j.synthesizer import _NoRedirectHandler
+
+    # 1. Sin pasar role=, el pipeline usa mínimo privilegio ('analyst') y NO filtra docs 'confidential'
+    cfg = GraphRAGConfig(
+        graphrag_mode="memory",
+        embedding_mode="local_hash",
+        llm_mode="grounded_extractive",
+        neo4j_uri="bolt://127.0.0.1:7687",
+        neo4j_database="neo4j",
+        neo4j_user="neo4j",
+        neo4j_password="",
+        embedding_dim=128,
+        embedding_model="all-MiniLM-L6-v2",
+        llm_endpoint_url="",
+        llm_model="gpt-4o-mini",
+        llm_api_key="",
+        top_k_chunks=4,
+        max_graph_hops=3,
+        min_similarity_threshold=0.18,
+        chunk_size_chars=320,
+        export_dir=tmp_path / "exports",
+        quarantine_dir=tmp_path / "quarantine",
+        audit_db_path=tmp_path / "audit.db",
+        project_root=PROJECT_ROOT,
+    )
+    _, _, default_ans, _ = run_graphrag_pipeline(
+        cfg,
+        query="¿Qué equipo es dueño de la política que gobierna el almacén donde escribe Payments Stream Service?",
+        run_evaluation=False,
+    )
+    assert "FinSec Governance Team" not in default_ans.answer
+    assert "DOC-003#C01" not in default_ans.citations
+
+    # 2. SSRF avanzado: IPv4-mapped IPv6, puerto no-443, credenciales, DNS rebinding y DNS fail-closed
+    for bad in (
+        "https://[::ffff:127.0.0.1]/v1",
+        "https://0.0.0.0/v1",
+        "https://api.openai.com:8443/v1",
+        "https://user:pass@api.openai.com/v1",
+    ):
+        with pytest.raises(ValueError, match="CWE-918"):
+            validate_https_llm_url(bad)
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))],
+    )
+    with pytest.raises(ValueError, match="SSRF bloqueado tras resolución DNS"):
+        validate_https_llm_url("https://rebind.example.com/v1", verify_dns=True)
+
+    def _dns_fail(*_a, **_kw):
+        raise socket.gaierror("NXDOMAIN")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _dns_fail)
+    with pytest.raises(ValueError, match="fail-closed"):
+        validate_https_llm_url("https://unresolvable.example.com/v1", verify_dns=True)
+
+    # 3. Redirecciones HTTP 302 en cliente LLM bloqueadas
+    handler = _NoRedirectHandler()
+    req = urllib.request.Request("https://api.example.com/v1/chat", method="POST")
+    with pytest.raises(urllib.error.HTTPError, match="Redirección HTTP 302 bloqueada"):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/latest")

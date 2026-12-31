@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import ipaddress
 import re
@@ -26,8 +27,10 @@ SAFE_NEGATIVE_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 SAFE_CYPHER_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,62}$")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{4}(?!\d)")
-RAW_PAN_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+PHONE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:\+?\d{1,3}[\s.-]?(?:9[\s.-]?)?)?(?:\(?\d{2,4}\)?[\s.-]?)(?:15[\s.-]?)?\d{3,4}[\s.-]?\d{4}(?![A-Za-z0-9])"
+)
+RAW_PAN_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9])(?:\d[ -]?){13,19}(?![A-Za-z0-9])")
 SECRET_TOKEN_RE = re.compile(
     r"(?i)\b(?:bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:sk|pk|ghp|gho|glpat|xoxb|xoxp)[-_][A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16})\b"
 )
@@ -132,28 +135,87 @@ def validate_cypher_identifier(identifier: str, kind: str = "identifier") -> str
     return identifier
 
 
-def validate_https_llm_url(url: str) -> str:
-    """Bloquea URLs no-HTTPS o destinos internos/loopback/privados (OWASP A10 / CWE-918 SSRF)."""
+def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Bloquea IPs privadas, loopback, link-local, multicast, reservadas, unspecified e IPv4-mapped IPv6."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_forbidden_ip(ip.ipv4_mapped)
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _resolve_and_validate_dns(host: str, port: int = 443, timeout_seconds: float = 3.0) -> list[str]:
+    """Resuelve DNS con timeout acotado en modo fail-closed y bloquea cualquier IP privada/interna (CWE-918)."""
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+    try:
+        infos = future.result(timeout=timeout_seconds)
+    except concurrent.futures.TimeoutError as exc:
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise ValueError(f"SSRF/DNS timeout resolviendo '{host}' (CWE-918).") from exc
+    except OSError as exc:
+        executor.shutdown(wait=False)
+        raise ValueError(f"SSRF/DNS fail-closed: no se pudo resolver '{host}' (CWE-918: {type(exc).__name__}).") from exc
+    else:
+        executor.shutdown(wait=False)
+
+    ips: list[str] = []
+    for info in infos:
+        ip_str = str(info[4][0])
+        try:
+            resolved_ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _is_forbidden_ip(resolved_ip):
+            raise ValueError(
+                f"SSRF bloqueado tras resolución DNS hacia IP privada/interna (CWE-918): '{host}' -> '{ip_str}'"
+            )
+        ips.append(ip_str)
+    if not ips:
+        raise ValueError(f"SSRF/DNS fail-closed: sin direcciones IP válidas para '{host}' (CWE-918).")
+    return ips
+
+
+def validate_https_llm_url(url: str, *, verify_dns: bool = False) -> str:
+    """Bloquea URLs no-HTTPS, credenciales embebidas, puertos no-443, hosts internos y DNS rebinding (OWASP A10 / CWE-918)."""
+    if any(ch in url for ch in ("\r", "\n", "\x00")):
+        raise ValueError("LLM_ENDPOINT_URL contiene caracteres de control prohibidos (CWE-113/CWE-918).")
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError(f"LLM_ENDPOINT_URL debe usar HTTPS con host válido (CWE-918): '{url}'")
-    host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
-        raise ValueError(f"SSRF bloqueado hacia host local/privado (CWE-918): '{host}'")
+    if parsed.username or parsed.password:
+        raise ValueError("LLM_ENDPOINT_URL no permite credenciales embebidas (OWASP A02/CWE-918).")
+    if parsed.port not in (None, 443):
+        raise ValueError(f"LLM_ENDPOINT_URL solo permite puerto HTTPS 443 (CWE-918): '{parsed.port}'")
+    host = parsed.hostname.lower().strip().rstrip(".")
+    blocked_cloud_hosts = {
+        "localhost",
+        "localhost.localdomain",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "169.254.169.254",
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata",
+        "instance-data",
+    }
+    if host in blocked_cloud_hosts or host.endswith((".local", ".internal", ".localhost", ".lan")):
+        raise ValueError(f"SSRF bloqueado hacia host local/privado/metadata cloud (CWE-918): '{host}'")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_forbidden_ip(ip):
             raise ValueError(f"SSRF bloqueado hacia IP privada/reservada (CWE-918): '{host}'")
-    except ValueError as exc:
-        if "SSRF" in str(exc):
-            raise
-        try:
-            for info in socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM):
-                resolved_ip = ipaddress.ip_address(info[4][0])
-                if resolved_ip.is_private or resolved_ip.is_loopback or resolved_ip.is_link_local or resolved_ip.is_reserved:
-                    raise ValueError(f"SSRF bloqueado tras resolución DNS hacia IP privada (CWE-918): '{host}'")
-        except OSError:
-            pass
+    elif verify_dns:
+        _resolve_and_validate_dns(host, port=parsed.port or 443)
     return url
 
 
