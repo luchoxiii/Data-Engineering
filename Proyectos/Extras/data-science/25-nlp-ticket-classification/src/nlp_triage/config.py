@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+def _detect_project_root() -> Path:
+    pkg_root = Path(__file__).resolve().parents[2]
+    if (pkg_root / "schemas").exists():
+        return pkg_root
+    cwd = Path.cwd().resolve()
+    if (cwd / "schemas").exists():
+        return cwd
+    return pkg_root
+
+
+PROJECT_ROOT = _detect_project_root()
+CLOUD_URI_RE = re.compile(r"^(s3|gs|abfss)://[A-Za-z0-9._/@:-]{3,256}$")
 
 
 @dataclass(frozen=True)
@@ -26,8 +39,11 @@ class NLPTriageConfig:
     quarantine_dir: Path
     audit_db_path: Path
     project_root: Path
+    model_cloud_uri: str = ""
 
     def __post_init__(self) -> None:
+        if self.model_cloud_uri and not CLOUD_URI_RE.match(self.model_cloud_uri):
+            raise ValueError(f"MODEL_CLOUD_URI inválido (esperado s3://, gs:// o abfss://): '{self.model_cloud_uri}'")
         if not (50 <= self.train_tickets_count <= 200_000):
             raise ValueError(f"TRAIN_TICKETS_COUNT fuera de rango [50, 200000]: {self.train_tickets_count}")
         if not (10 <= self.infer_tickets_count <= 200_000):
@@ -68,4 +84,5 @@ def load_config(project_root: Path | None = None) -> NLPTriageConfig:
         quarantine_dir=_resolve("QUARANTINE_DIR", "data/quarantine", root),
         audit_db_path=_resolve("AUDIT_DB_PATH", "data/warehouse/nlp_triage_audit.db", root),
         project_root=root,
+        model_cloud_uri=os.getenv("MODEL_CLOUD_URI", "").strip(),
     )

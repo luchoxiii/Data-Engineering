@@ -14,5 +14,7 @@ src/nlp_triage/nlp_model.py
 src/nlp_triage/pipeline.py
 src/nlp_triage/security.py
 src/nlp_triage/validator.py
+src/nlp_triage/resources/__init__.py
+src/nlp_triage/resources/ticket_event_v1.schema.json
 tests/test_nlp_triage.py
 tests/test_security.py

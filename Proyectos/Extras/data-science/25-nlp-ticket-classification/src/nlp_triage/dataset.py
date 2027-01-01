@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import random
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -393,12 +394,25 @@ def generate_spanish_tickets(
     return rows
 
 
+def _clean_str(val: Any) -> str:
+    return "" if val is None else str(val).strip()
+
+
+def _dedup_fingerprint(masked_text: str) -> str:
+    """Hash determinístico insensible a tildes, mayúsculas y espacios repetidos."""
+    decomposed = unicodedata.normalize("NFKD", masked_text.lower())
+    ascii_norm = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return hashlib.sha256(" ".join(ascii_norm.split()).encode("utf-8")).hexdigest()
+
+
 def validate_and_mask_tickets(
     raw_rows: list[dict[str, Any]],
     *,
     require_label: bool = False,
     max_input_tickets: int = 200_000,
     max_text_chars: int = 4000,
+    exclude_ids: set[str] | None = None,
+    exclude_hashes: set[str] | None = None,
 ) -> TicketETLResult:
     """Valida contrato, rechaza fórmulas/campos corruptos, deduplica y enmascara PII ANTES de ML."""
     if len(raw_rows) > max_input_tickets:
@@ -406,18 +420,18 @@ def validate_and_mask_tickets(
 
     valid: list[CleanTicket] = []
     quarantine: list[TicketQuarantineRecord] = []
-    seen_ids: set[str] = set()
-    seen_hashes: set[str] = set()
+    seen_ids: set[str] = set(exclude_ids or ())
+    seen_hashes: set[str] = set(exclude_hashes or ())
     duplicates = 0
     total_pii = 0
 
     for row in raw_rows:
-        tid = str(row.get("ticket_id", "")).strip()
-        email = str(row.get("customer_email", "")).strip()
-        chan = str(row.get("channel", "")).strip().lower()
-        subj = str(row.get("subject", "")).strip()
-        body = str(row.get("body", "")).strip()
-        raw_ts = str(row.get("created_utc", "")).strip()
+        tid = _clean_str(row.get("ticket_id"))
+        email = _clean_str(row.get("customer_email"))
+        chan = _clean_str(row.get("channel")).lower()
+        subj = _clean_str(row.get("subject"))
+        body = _clean_str(row.get("body"))
+        raw_ts = _clean_str(row.get("created_utc"))
         raw_label = row.get("label")
 
         def _reject(reason: str) -> None:
@@ -471,7 +485,7 @@ def validate_and_mask_tickets(
         masked_subj, h1 = mask_pii_spanish(subj)
         masked_body, h2 = mask_pii_spanish(body)
         masked_text = f"{masked_subj}. {masked_body}"
-        content_sha = hashlib.sha256(" ".join(masked_text.lower().split()).encode("utf-8")).hexdigest()
+        content_sha = _dedup_fingerprint(masked_text)
 
         if content_sha in seen_hashes:
             duplicates += 1

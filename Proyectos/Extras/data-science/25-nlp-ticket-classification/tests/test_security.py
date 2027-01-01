@@ -66,22 +66,45 @@ def test_mask_pii_spanish_covers_all_entities() -> None:
     assert sha_hex in cleaned_hex
 
 
-def test_model_sha256_integrity_blocks_tampered_joblib_cwe502(tmp_path: Path) -> None:
+def test_model_sha256_integrity_blocks_tampered_joblib_cwe502(tmp_path: Path, monkeypatch) -> None:
     cfg = _make_cfg(tmp_path)
     report = run_nlp_triage_pipeline(cfg)
     model_path = Path(report.model_path)
+    assert model_path.suffix == ".json"
 
-    # Carga normal pasa
+    # Carga normal pasa y es SafeJSONNLPClassifier (cero pickle/joblib)
     loaded = load_verified_model(cfg.model_dir)
     assert loaded is not None
 
-    # Alterar 1 byte del artefacto joblib debe bloquear joblib.load (OWASP A08 / CWE-502)
+    # Rechaza explícitamente cualquier archivo .joblib/.pkl (CWE-502)
+    fake_pkl = cfg.model_dir / "evil.joblib"
+    fake_pkl.write_bytes(b"\x80\x04\x95malicious_pickle")
+    with pytest.raises(RuntimeError, match="CWE-502"):
+        load_verified_model(cfg.model_dir, filename="evil.joblib")
+
+    # Alterar 1 byte del artefacto JSON debe bloquear la carga (OWASP A08 / CWE-502)
     raw_bytes = bytearray(model_path.read_bytes())
     raw_bytes[-1] ^= 0xFF
     model_path.write_bytes(bytes(raw_bytes))
 
     with pytest.raises(RuntimeError, match="CWE-502"):
         load_verified_model(cfg.model_dir)
+
+    # Firma HMAC-SHA256 con NLP_MODEL_SIGNING_KEY detecta manipulación simultánea de modelo + manifiesto
+    monkeypatch.setenv("NLP_MODEL_SIGNING_KEY", "super_secret_hmac_key_for_test_01")
+    report_signed = run_nlp_triage_pipeline(_make_cfg(tmp_path / "signed"))
+    assert load_verified_model(tmp_path / "signed" / "models") is not None
+    # Atacante reemplaza artefacto y actualiza SHA-256 pero no tiene la clave HMAC -> bloqueado
+    signed_model = Path(report_signed.model_path)
+    signed_manifest = Path(report_signed.manifest_path)
+    signed_model.write_text('{"format":"nlp_triage_safe_json_v1"}', encoding="utf-8")
+    import json as _json
+
+    m_obj = _json.loads(signed_manifest.read_text(encoding="utf-8"))
+    m_obj["sha256"] = security.file_sha256(signed_model)
+    signed_manifest.write_text(_json.dumps(m_obj), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="HMAC-SHA256"):
+        load_verified_model(tmp_path / "signed" / "models")
 
     # Manifiesto faltante también bloquea
     Path(report.manifest_path).unlink()
@@ -191,6 +214,10 @@ def test_config_bounds_and_cli_rejects_invalid_threshold(tmp_path: Path, monkeyp
         _make_cfg(tmp_path, min_class_margin=0.95)
     with pytest.raises(ValueError, match="TRAIN_TICKETS_COUNT"):
         _make_cfg(tmp_path, train_tickets_count=10)
+    with pytest.raises(ValueError, match="MODEL_CLOUD_URI"):
+        _make_cfg(tmp_path, model_cloud_uri="http://insecure.bucket/model.joblib")
+    ok_cloud = _make_cfg(tmp_path, model_cloud_uri="s3://ml-artifacts-prod/nlp/v1/ticket_classifier.joblib")
+    assert ok_cloud.model_cloud_uri.startswith("s3://")
 
     monkeypatch.setenv("MODEL_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "exports"))

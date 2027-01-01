@@ -76,11 +76,13 @@ def validate_nlp_project(project_root: Path) -> list[ValidationCheck]:
         )
     )
 
-    # 3. Integridad SHA-256 obligatoria antes de joblib.load (OWASP A08 / CWE-502)
+    # 3. Serialización JSON segura sin pickle + verificación SHA-256/HMAC (OWASP A08 / CWE-502)
     idx_sha = model_src.find("file_sha256(model_path)")
-    idx_load = model_src.find("joblib.load(model_path)")
+    idx_load = model_src.find("SafeJSONNLPClassifier(payload)")
+    no_pickle = "joblib.load(" not in model_src and "pickle.load(" not in model_src
     cwe502_ok = (
         "model_manifest.json" in model_src
+        and no_pickle
         and idx_sha != -1
         and idx_load != -1
         and idx_sha < idx_load
@@ -89,9 +91,9 @@ def validate_nlp_project(project_root: Path) -> list[ValidationCheck]:
         ValidationCheck(
             "model_sha256_integrity_cwe502_present",
             cwe502_ok,
-            "Verificación SHA-256 contra model_manifest.json precede a joblib.load"
+            "Deserialización JSON pura sin pickle (cero joblib.load) con verificación SHA-256/HMAC previa"
             if cwe502_ok
-            else "Falta verificación SHA-256 previa a joblib.load",
+            else "Falta verificación SHA-256/HMAC o existe deserialización pickle/joblib.load insegura",
         )
     )
 

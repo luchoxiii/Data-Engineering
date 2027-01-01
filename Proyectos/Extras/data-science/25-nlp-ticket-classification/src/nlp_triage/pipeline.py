@@ -51,8 +51,8 @@ CREATE TABLE IF NOT EXISTS nlp_pipeline_runs (
     duplicates_skipped INTEGER NOT NULL,
     quarantined_count INTEGER NOT NULL,
     pii_entities_masked INTEGER NOT NULL,
-    macro_f1_pct REAL NOT NULL,
-    accuracy_pct REAL NOT NULL,
+    macro_f1_pct REAL,
+    accuracy_pct REAL,
     auto_routed_count INTEGER NOT NULL,
     manual_review_count INTEGER NOT NULL,
     model_sha256 TEXT NOT NULL,
@@ -221,6 +221,7 @@ def _record_immutable_audit(
             ),
         )
         conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
 
 
 def run_nlp_triage_pipeline(
@@ -280,18 +281,23 @@ def run_nlp_triage_pipeline(
         max_input_tickets=eff_cfg.max_input_tickets,
         max_text_chars=eff_cfg.max_text_chars,
     )
+    # Bloquea contaminación/fuga train->inferencia deduplicando también contra IDs y hashes del set de entrenamiento
     infer_etl = validate_and_mask_tickets(
         raw_infer,
         require_label=False,
         max_input_tickets=eff_cfg.max_input_tickets,
         max_text_chars=eff_cfg.max_text_chars,
+        exclude_ids={t.ticket_id for t in train_etl.valid_tickets},
+        exclude_hashes={t.content_sha256 for t in train_etl.valid_tickets},
     )
 
     all_quarantine = train_etl.quarantine + infer_etl.quarantine
     q_path, unique_q_count = _export_quarantine(eff_cfg.quarantine_dir, all_quarantine)
 
     model, metrics = train_and_evaluate_model(train_etl.valid_tickets, eff_cfg)
-    model_path, manifest_path = save_verified_model(model, eff_cfg.model_dir, metrics)
+    model_path, manifest_path = save_verified_model(
+        model, eff_cfg.model_dir, metrics, cloud_artifact_uri=eff_cfg.model_cloud_uri
+    )
     model_digest = file_sha256(model_path)
 
     # Round-trip verificado con SHA-256 antes de inferir (garantiza que la carga productiva CWE-502 funcione)
@@ -338,10 +344,15 @@ def run_nlp_triage_pipeline(
         min_class_margin=eff_cfg.min_class_margin,
     )
 
+    f1_label = (
+        f"{metrics.macro_f1_pct:.2f}%"
+        if metrics.macro_f1_pct is not None
+        else f"N/A ({metrics.evaluation_status})"
+    )
     log.info(
-        "Run %s completado | Macro-F1=%.2f%% | Auto-routed=%d | Manual-review=%d | PII masked=%d | Dups=%d",
+        "Run %s completado | Macro-F1=%s | Auto-routed=%d | Manual-review=%d | PII masked=%d | Dups=%d",
         run_id,
-        metrics.macro_f1_pct,
+        f1_label,
         auto_count,
         manual_count,
         total_pii,
@@ -457,6 +468,14 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.predict is not None:
+            if args.train_size is not None or args.infer_size is not None:
+                run_nlp_triage_pipeline(
+                    cfg,
+                    train_size=args.train_size,
+                    infer_size=args.infer_size,
+                    threshold=args.threshold,
+                    min_margin=args.min_margin,
+                )
             pred = predict_single_text(
                 cfg,
                 args.predict,
@@ -483,8 +502,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.json_summary:
             print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
         else:
+            f1_str = (
+                f"{report.metrics.macro_f1_pct:.2f}%"
+                if report.metrics.macro_f1_pct is not None
+                else f"N/A ({report.metrics.evaluation_status})"
+            )
             print(
-                f"Run {report.run_id} OK | Macro-F1={report.metrics.macro_f1_pct:.2f}% | "
+                f"Run {report.run_id} OK | Macro-F1={f1_str} | "
                 f"Auto-routed={report.auto_routed_count} | Manual-review={report.manual_review_count} | "
                 f"PII masked={report.pii_entities_masked} | SHA-256={report.model_sha256[:16]}..."
             )

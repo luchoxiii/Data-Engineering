@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise-nlp.example/schemas/ticket_event_v1.schema.json",
+  "title": "Spanish Support Ticket Event v1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ticket_id", "customer_email", "channel", "subject", "body", "created_utc"],
+  "properties": {
+    "ticket_id": { "type": "string", "pattern": "^TKT-[A-Za-z0-9_-]{3,40}$" },
+    "customer_email": { "type": "string", "format": "email", "maxLength": 120 },
+    "channel": { "type": "string", "enum": ["email", "web_portal", "chat", "mobile_app", "phone_transcript"] },
+    "subject": { "type": "string", "minLength": 3, "maxLength": 200 },
+    "body": { "type": "string", "minLength": 5, "maxLength": 4000 },
+    "created_utc": { "type": "string", "format": "date-time" },
+    "label": {
+      "type": "string",
+      "enum": ["facturacion_pagos", "soporte_tecnico", "acceso_seguridad", "logistica_envios", "cuenta_plan"]
+    }
+  }
+}

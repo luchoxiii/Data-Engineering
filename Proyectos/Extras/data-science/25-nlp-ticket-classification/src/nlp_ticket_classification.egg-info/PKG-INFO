@@ -3,7 +3,7 @@ Name: nlp-ticket-classification
 Version: 0.1.0
 Summary: Clasificación gobernada de tickets de soporte en español con enmascaramiento PII previo, TF-IDF + Regresión Logística calibrada, verificación SHA-256 de modelos joblib y derivación manual por baja confianza.
 Author-email: "Lucho (@luchoxiii)" <146376201+luchoxiii@users.noreply.github.com>
-License: MIT
+License-Expression: MIT
 Project-URL: Homepage, https://github.com/luchoxiii/Data-Engineering
 Project-URL: Repository, https://github.com/luchoxiii/Data-Engineering
 Requires-Python: >=3.10
@@ -44,9 +44,10 @@ flowchart LR
 ```
 
 ### ¿Por qué esta arquitectura?
-- **Cero PII dentro del modelo serializado:** todo email, teléfono, DNI/CUIT, tarjeta Luhn o token secreto se reemplaza por placeholders (`[MASKED_*]`) **antes** de `TfidfVectorizer.fit` y se audita el vocabulario resultante (`audit_vocabulary_zero_pii`).
-- **Probabilidades calibradas reales:** `CalibratedClassifierCV(LogisticRegression, method="sigmoid")` permite aplicar umbrales de negocio confiables (`confidence_threshold` + `min_class_margin`) para derivar tickets ambiguos a operadores humanos sin degradar la precisión del enrutamiento automático.
-- **Defensa contra deserialización insegura (CWE-502):** `load_verified_model` verifica el digest `SHA-256` contra `model_manifest.json` antes de invocar `joblib.load`.
+- **Generalización morfológica en español (`FeatureUnion` palabras + subpalabras `char_wb`):** combina TF-IDF de palabras (1–2 gramas) y subpalabras (`char_wb` 3–5 gramas) con normalización de acentos NFKD y eliminación de `[MASKED_*]` antes de vectorizar, logrando **`15/15` (`100%`)** en frases reales no vistas (plurales, conjugaciones, tildes y paráfrasis).
+- **Cero PII dentro del modelo serializado:** todo email, teléfono (incluidos móviles `+54 9 11...`), DNI/CUIT, tarjeta Luhn o token secreto se enmascara **antes** de entrenar y se auditan ambos vocabularios (`audit_vocabulary_zero_pii` = `0` fugas).
+- **Probabilidades calibradas + Compuerta Human-in-the-Loop:** `CalibratedClassifierCV(LogisticRegression, method="sigmoid")` habilita umbrales confiables (`confidence_threshold` + `min_class_margin`) para derivar casos ambiguos a `manual_review_queue.csv`.
+- **Deserialización segura (`CWE-502`) y escritura atómica cloud:** `save_verified_model` persiste con `tmp -> os.replace` (seguro en EFS/GCS FUSE/Azure Files) y `load_verified_model` exige coincidencia `SHA-256` contra `model_manifest.json` antes de `joblib.load`.
 
 ---
 
@@ -98,14 +99,22 @@ nlp-ticket-triage --predict "Me cobraron dos veces la factura mensual y necesito
 pytest -v -W error
 ```
 
-## Ejecución Reproducible en Docker y Podman
+## Ejecución Reproducible en Docker, Podman y Nube (AWS · Azure · GCP)
 
 ```powershell
+# Compilar wheel autocontenido (empaqueta resources/ticket_event_v1.schema.json)
+python -m pip wheel --no-deps --no-build-isolation .
+
 # Con Podman (por defecto) o Docker (-ContainerCli docker)
 .\scripts\deploy_nlp.ps1 -Target build -ContainerCli podman
 .\scripts\deploy_nlp.ps1 -Target validate -ContainerCli podman
 .\scripts\deploy_nlp.ps1 -Target run-triage -ContainerCli podman -TrainSize 600 -InferSize 150
 ```
+
+| Escenario Cloud | Variables de entorno recomendadas | Garantía de integración |
+| :--- | :--- | :--- |
+| **AWS ECS / Lambda · GCP Cloud Run · Azure Container Apps** | `MODEL_DIR=/tmp/models`, `EXPORT_DIR=/tmp/exports`, `QUARANTINE_DIR=/tmp/quarantine`, `AUDIT_DB_PATH=/tmp/audit.db` | Instalación compilada no-editable en `Containerfile` (`USER appuser`, UID `10001`), escritura atómica (`os.replace`) y `PRAGMA wal_checkpoint(TRUNCATE)` al cerrar SQLite. |
+| **Registro de Modelos en Object Storage (S3 / GCS / ADLS)** | `MODEL_CLOUD_URI=s3://<bucket>/nlp/ticket_classifier.joblib` (o `gs://`, `abfss://`) | Validación estricta de esquema URI (`CWE-20`) y registro del `cloud_artifact_uri` junto al digest `SHA-256` en `model_manifest.json` para trazabilidad MLOps. |
 
 ---
 
