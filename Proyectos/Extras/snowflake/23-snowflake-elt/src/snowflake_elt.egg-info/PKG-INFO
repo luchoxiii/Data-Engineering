@@ -1,0 +1,86 @@
+Metadata-Version: 2.4
+Name: snowflake-elt
+Version: 1.0.0
+Summary: Modern Cloud ELT on Snowflake: Stages, Idempotent COPY INTO Manifest, ON_ERROR=CONTINUE Quarantine, Streams CDC, Scheduled Tasks MERGE & Dynamic Tables
+Author-email: "Lucho (@luchoxiii)" <146376201+luchoxiii@users.noreply.github.com>
+License-Expression: MIT
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+Requires-Dist: pyarrow<21.0.0,>=15.0.0
+Requires-Dist: python-dotenv<2.0.0,>=1.0.1
+Provides-Extra: snowflake
+Requires-Dist: snowflake-connector-python<4.0.0,>=3.12.0; extra == "snowflake"
+Provides-Extra: dev
+Requires-Dist: pytest<10.0.0,>=8.0.0; extra == "dev"
+
+# Proyecto 23 — Modern Cloud ELT on Snowflake (Stages, Idempotent COPY INTO, Streams CDC, Tasks MERGE & Dynamic Tables)
+
+> **Autor:** Lucho (`@luchoxiii`) — [github.com/luchoxiii/Data-Engineering](https://github.com/luchoxiii/Data-Engineering)  
+> **Licencia:** MIT License (`LICENSE`)  
+> **English documentation:** [README.en.md](README.en.md)
+
+Arquitectura moderna de **Cloud ELT en Snowflake** que incluye el *blueprint* SQL completo de objetos nativos (`sql/01_snowflake_elt_objects.sql`: `FILE FORMAT`, Internal/External `STAGE` con `STORAGE_INTEGRATION`, `COPY INTO` con `ON_ERROR = 'CONTINUE'`, tabla de cuarentena, `STREAM` CDC, `TASK` programado con `MERGE` y `DYNAMIC TABLE` con `TARGET_LAG`) junto a un **simulador local fiel** sobre **SQLite WAL + PyArrow Parquet atómico** con manifest SHA-256 idempotente, seguimiento de offset CDC, validación `Decimal` exacta, anti-PII/PAN Luhn, auditoría **WORM** y modo nube `snowflake` *fail-closed*.
+
+---
+
+## Tipo de arquitectura
+
+Arquitectura **Modern Cloud ELT Nativa de Snowflake (Stage -> COPY INTO + Quarantine -> Stream CDC -> Task MERGE -> Dynamic Table Gold)**:
+
+```mermaid
+flowchart LR
+    STG["Snowflake Stage<br/>(@STG_RETAIL_INTERNAL / S3 Integration)"] --> COPY["COPY INTO Idempotente<br/>(Manifest SHA-256 + ON_ERROR='CONTINUE')"]
+    COPY -- "Sub-cent / PAN / Inválidos" --> QRT["QUARANTINE_ORDERS<br/>(PII/PAN Redacted)"]
+    COPY --> RAW["RAW_ORDERS<br/>(Email SHA-256 + Metadata)"]
+    RAW --> STR["STREAM CDC<br/>(STR_RAW_ORDERS_CDC + Offset Tracking)"]
+    STR -- "SYSTEM$STREAM_HAS_DATA()" --> TSK["TASK MERGE<br/>(TSK_MERGE_SILVER_ORDERS)"]
+    TSK --> SLV["SILVER_ORDERS + Parquet Atómico"]
+    SLV --> DT["DYNAMIC TABLE Gold<br/>(DT_GOLD_DAILY_REVENUE · TARGET_LAG='5 minutes')"]
+    DT --> AUD["Reconciliación Financiera + WORM Audit"]
+```
+
+---
+
+## Ejecución local rápida
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+# 1. Validar blueprint SQL Snowflake, archivos Stage, Containerfile y script PowerShell
+.\.venv\Scripts\snowflake-elt.exe --validate-snowflake --json-summary
+
+# 2. Ejecutar simulador Snowflake ELT (COPY INTO manifest -> Quarantine -> Stream CDC -> Task MERGE -> Dynamic Table)
+.\.venv\Scripts\snowflake-elt.exe --export-csv --json-summary
+
+# 3. Ejecutar suite de pruebas (0 warnings)
+.\.venv\Scripts\pytest.exe -q -W error
+```
+
+---
+
+## Reproducibilidad en Docker y Podman (OCI Rootless)
+
+```bash
+# Docker
+docker build -t luchoxiii/snowflake-elt:1.0.0 -f Containerfile .
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$(pwd)/data:/app/data" luchoxiii/snowflake-elt:1.0.0 --json-summary
+
+# Podman (rootless nativo)
+podman build -t luchoxiii/snowflake-elt:1.0.0 -f Containerfile .
+podman run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -v "$(pwd)/data:/app/data:Z" luchoxiii/snowflake-elt:1.0.0 --validate-snowflake --json-summary
+```
+
+---
+
+## Despliegue y carga en la nube
+
+1. **Pre-requisitos Snowflake:** Configurar `STORAGE_INTEGRATION S3_RETAIL_INT` (sin claves AWS estáticas) y exportar las variables `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD` (o key-pair auth), `SNOWFLAKE_ROLE`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE` y `SNOWFLAKE_SCHEMA`.
+2. **Despliegue SQL controlado:**
+   ```powershell
+   .\scripts\deploy_snowflake_elt.ps1 -Environment staging -Action deploy-sql -DryRun
+   .\scripts\deploy_snowflake_elt.ps1 -Environment prod -Action deploy-sql -ApprovalTicket CHG-202623
+   ```
+3. **Política *fail-closed*:** Con `EXECUTION_MODE=snowflake`, el CLI valida la instalación de `snowflake-connector-python` y todas las variables `SNOWFLAKE_*`, bloqueando cualquier simulación local silenciosa. Ver [docs/SNOWFLAKE_ELT_ARCHITECTURE.md](docs/SNOWFLAKE_ELT_ARCHITECTURE.md).

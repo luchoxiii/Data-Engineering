@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snowflake-elt"
+version = "1.0.0"
+description = "Modern Cloud ELT on Snowflake: Stages, Idempotent COPY INTO Manifest, ON_ERROR=CONTINUE Quarantine, Streams CDC, Scheduled Tasks MERGE & Dynamic Tables"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Lucho (@luchoxiii)", email = "146376201+luchoxiii@users.noreply.github.com" }]
+requires-python = ">=3.11"
+dependencies = [
+    "pyarrow>=15.0.0,<21.0.0",
+    "python-dotenv>=1.0.1,<2.0.0",
+]
+
+[project.optional-dependencies]
+snowflake = [
+    "snowflake-connector-python>=3.12.0,<4.0.0",
+]
+dev = [
+    "pytest>=8.0.0,<10.0.0",
+]
+
+[project.scripts]
+snowflake-elt = "snowflake_elt.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

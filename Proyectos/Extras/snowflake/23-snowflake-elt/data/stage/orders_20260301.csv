@@ -1,0 +1,6 @@
+order_id,order_date,updated_at_utc,region,currency,status,quantity,unit_price,discount_amount,customer_email
+SF-2026-0001,2026-03-01,2026-03-01T10:00:00.000000Z,LATAM,USD,COMPLETED,2,120.50,10.00,ana.silva@retail.example
+SF-2026-0002,2026-03-01,2026-03-01T11:15:00.000000Z,NA,USD,PENDING,1,250.00,0.00,john.doe@retail.example
+SF-2026-0003,2026-03-01,2026-03-01T12:30:00.000000Z,EMEA,EUR,COMPLETED,3,80.00,15.00,claire.m@retail.example
+SF-2026-BAD1,2026-03-01,2026-03-01T12:45:00.000000Z,LATAM,USD,COMPLETED,1,19.995,0.00,subcent@retail.example
+SF-2026-0004,2026-03-01,2026-03-01T14:00:00.000000Z,APAC,USD,COMPLETED,4,45.25,5.00,kenji.t@retail.example

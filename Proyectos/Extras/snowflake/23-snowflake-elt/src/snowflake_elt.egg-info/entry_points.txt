@@ -1,0 +1,2 @@
+[console_scripts]
+snowflake-elt = snowflake_elt.pipeline:main
